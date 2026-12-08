@@ -1,5 +1,7 @@
 import calendar
+import html
 import os
+import re
 import smtplib
 from datetime import datetime, timedelta, timezone
 from email.header import Header
@@ -9,32 +11,75 @@ from email.utils import formataddr
 import feedparser
 from openai import OpenAI
 
-# 1. 核心订阅源列表（覆盖 Gemini, Antigravity, OpenAI Codex 官方论坛与高频社区）
+# 1. 核心订阅源列表（覆盖 Google AI / OpenAI / Claude + 全球热门 AI + 中国国内热门 AI）
 RSS_FEEDS = {
+    # === 一、Google AI / OpenAI / Claude 官方与开发者社区 ===
+    "Google AI 官方博客": "https://blog.google/technology/ai/rss/",
     "Google AI 论坛 - Antigravity": "https://discuss.ai.google.dev/c/antigravity/64.rss",
     "Google AI 论坛 - Gemini": "https://discuss.ai.google.dev/c/gemini-api/4.rss",
-    "OpenAI 开发者社区": "https://community.openai.com/latest.rss",
     "Gemini CLI 官方讨论区": "https://github.com/google-gemini/gemini-cli/discussions.atom",
+    "OpenAI 官方博客": "https://openai.com/news/rss.xml",
+    "OpenAI 开发者社区": "https://community.openai.com/latest.rss",
     "OpenAI Codex CLI 更新日志": "https://github.com/openai/codex/releases.atom",
-    "Reddit - Google Antigravity": "https://www.reddit.com/r/google_antigravity/.rss",
-    "Reddit - ClaudeCode/AI CLI": "https://www.reddit.com/r/ClaudeCode/.rss",
+    "Claude Code 更新日志": "https://github.com/anthropics/claude-code/releases.atom",
+    "Reddit - Google Antigravity": "https://www.reddit.com/r/google_antigravity/top/.rss?t=day",
+    "Reddit - ClaudeAI 每日热门": "https://www.reddit.com/r/ClaudeAI/top/.rss?t=day",
+    "Reddit - ClaudeCode 每日热门": "https://www.reddit.com/r/ClaudeCode/top/.rss?t=day",
+    # === 二、全球热门 AI 动态与开源前沿 ===
+    "Hacker News AI 热门": "https://hnrss.org/newest?q=AI+OR+LLM+OR+OpenAI+OR+Gemini+OR+Claude+OR+DeepSeek&points=50",
+    "TechCrunch AI": "https://techcrunch.com/category/artificial-intelligence/feed/",
+    "The Verge AI": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+    "Hugging Face 官方博客": "https://huggingface.co/blog/feed.xml",
+    "Reddit - LocalLLaMA 开源热门": "https://www.reddit.com/r/LocalLLaMA/top/.rss?t=day",
+    # === 三、中国国内热门 AI 媒体与开发者社区 ===
+    "机器之心": "https://www.jiqizhixin.com/rss",
+    "量子位": "https://www.qbitai.com/feed",
+    "36氪": "https://36kr.com/feed",
+    "V2EX 技术板块": "https://www.v2ex.com/feed/tab/tech.xml",
     "Linux.do 开发调优板块": "https://linux.do/c/develop/4.rss",
 }
 
 USER_AGENT = "Mozilla/5.0 (compatible; AIDailyDigest/1.0)"
 
+# 泛科技/综合社区在本地先用关键词粗筛，避免无关帖子白耗 DeepSeek Token
+GENERAL_FEEDS = {"36氪", "V2EX 技术板块", "Linux.do 开发调优板块"}
+AI_KEYWORDS = (
+    "ai", "llm", "gpt", "openai", "codex", "gemini", "antigravity", "google",
+    "claude", "anthropic", "deepseek", "qwen", "通义", "千问", "豆包", "kimi",
+    "月之暗面", "智谱", "glm", "minimax", "agent", "智能体", "大模型", "人工智能",
+    "算力", "芯片", "nvidia", "英伟达", "开源模型", "多模态", "cursor", "copilot",
+    "mcp", "rag", "推理", "模型",
+)
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+WHITESPACE_RE = re.compile(r"\s+")
 
-def fetch_recent_posts(hours=24):
-    """严格抓取过去 24 小时内新发布的帖子（过滤被顶起来的陈年旧帖）"""
+
+def clean_summary(raw_html, max_len=120):
+    """剥离 RSS 中的 HTML 标签和多余空白，大幅节省输入 Token"""
+    text = HTML_TAG_RE.sub(" ", raw_html or "")
+    text = html.unescape(text)
+    text = WHITESPACE_RE.sub(" ", text).strip()
+    return text[:max_len]
+
+
+def fetch_recent_posts(hours=24, max_per_feed=6, max_total_posts=80):
+    """严格抓取过去 24 小时内新发布的帖子（本地去噪 + 限流，最大化节省 Token）"""
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
     beijing_tz = timezone(timedelta(hours=8))
     collected = []
 
     for source_name, url in RSS_FEEDS.items():
+        if len(collected) >= max_total_posts:
+            break
         try:
             feed = feedparser.parse(url, agent=USER_AGENT)
             is_release_feed = url.endswith("releases.atom")
+            need_keyword_filter = source_name in GENERAL_FEEDS
+            count = 0
             for entry in feed.entries:
+                if count >= max_per_feed or len(collected) >= max_total_posts:
+                    break
+
                 # 优先严格使用原始发布时间，避免旧帖被新回复顶起后混入日报
                 # 仅在 GitHub Releases 这类可能只有 updated 字段的源中回退到 updated_parsed
                 published_parsed = entry.get("published_parsed")
@@ -49,25 +94,32 @@ def fetch_recent_posts(hours=24):
                 if pub_dt < cutoff_time:
                     continue
 
-                pub_bj = pub_dt.astimezone(beijing_tz).strftime("%Y-%m-%d %H:%M")
-                title = entry.get("title", "无标题").strip()
+                title = WHITESPACE_RE.sub(" ", entry.get("title", "无标题")).strip()
+                summary = clean_summary(entry.get("summary", ""), max_len=120)
+
+                if need_keyword_filter:
+                    haystack = f"{title} {summary}".lower()
+                    if not any(kw in haystack for kw in AI_KEYWORDS):
+                        continue
+
+                pub_bj = pub_dt.astimezone(beijing_tz).strftime("%m-%d %H:%M")
                 link = entry.get("link", "")
-                summary = entry.get("summary", "")[:350].replace("\n", " ")
                 collected.append(
-                    f"- [{source_name}] ({pub_bj} 北京时间) {title}\n"
-                    f"  链接: {link}\n"
-                    f"  摘要: {summary}"
+                    f"- [{source_name}|{pub_bj}] {title} | {link}"
+                    + (f" | {summary}" if summary else "")
                 )
+                count += 1
         except Exception as e:
             print(f"抓取失败 {source_name}: {e}")
 
+    print(f"共抓取并本地初筛保留 {len(collected)} 条 24 小时内新帖")
     return "\n".join(collected)
 
 
 def summarize_with_ai(raw_posts):
     """调用大模型过滤水帖与过时内容，整理为中文简报"""
     if not raw_posts.strip():
-        return "过去 24 小时内暂无 Gemini / Antigravity / Codex 相关的新动态。"
+        return "过去 24 小时内暂无值得关注的 AI 新动态。"
 
     beijing_now = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime(
         "%Y-%m-%d %H:%M"
@@ -80,21 +132,26 @@ def summarize_with_ai(raw_posts):
         base_url=base_url,
     )
 
-    prompt = f"""你是一个资深 AI 开发者情报助手。当前北京时间是 {beijing_now}。
-以下是抓取到的过去 24 小时内的技术社区帖子列表（每条均附带北京时间发布时间）：
+    prompt = f"""你是一个资深全球 AI 情报主编。当前北京时间是 {beijing_now}。
+以下是抓取到的过去 24 小时内来自全球及中国技术社区、官方博客、科技媒体的最新内容（每条均附带北京时间发布时间）：
 
 {raw_posts}
 
-请严格按以下要求整理成一封结构清晰的中文每日简报（纯文本或轻量排版，方便邮件阅读）：
-1. **严格把控时效性**：这是每日情报简报，**只保留过去 24 小时内真正新发布的动态**；坚决剔除置顶帖、长期汇总贴、被新评论顶起来的旧帖，以及明显涉及过时日期或旧版本的陈旧信息。
-2. **严格过滤主题**：只保留与 **Gemini / Gemini CLI、Google Antigravity、OpenAI Codex** 强相关的帖子；剔除无关话题、纯灌水或无实质内容的求助帖。
-3. **重点提炼**：优先提取【官方新功能与更新】、【配额(Quota)与重置规则变化】、【实战配置技巧与避坑经验】。
-4. **输出格式**：按主题分类（如：一、Google Antigravity 与 Gemini；二、OpenAI Codex；三、社区实战与避坑），每条标注发布时间（如 `[MM-DD HH:MM]`），用 1-2 句话概括核心结论并附上原帖链接。如果某类没有符合时效性的内容则略过该分类；如果全部都没有，请直接回复"过去 24 小时内暂无值得关注的新动态"。"""
+请严格按以下要求整理成一封高信息密度、结构清晰的中文每日 AI 情报简报（纯文本或轻量排版，方便邮件快速阅读）：
+1. **严格把控时效性**：只保留过去 24 小时内真正新发布的内容；坚决剔除置顶帖、长期汇总贴、被新回复顶起的旧帖，以及明显涉及过时日期或旧版本的信息。
+2. **宁缺毋滥、优先热门**：剔除无关的泛科技/消费新闻、纯灌水、低价值求助帖和软文广告；优先挑选**高热度、大厂动态、新模型/新工具发布、配额/价格变动、重磅开源项目及实战避坑**。
+3. **按四大板块输出**（每条前标注北京时间 `[MM-DD HH:MM]`，用 1-2 句话讲清核心事实/结论并附上原链接；同类重复报道请合并为一条）：
+   - **一、Google AI / OpenAI / Claude 核心动态**（重点覆盖 Gemini、Gemini CLI、Google Antigravity、OpenAI / Codex、Anthropic / Claude / Claude Code 的官方更新、配额变化与社区实战避坑）
+   - **二、全球 AI 热门动态**（海外 AI 大厂、开源模型/Hugging Face/LocalLLaMA 热门项目、行业重大事件与前沿进展）
+   - **三、中国国内 AI 热门动态**（DeepSeek、通义千问 Qwen、豆包、Kimi、智谱 GLM、MiniMax 等国产大模型与国内 AI 行业/开发者社区热点）
+   - **四、今日风向速览**（用 2-3 句话提炼今天最值得关注的趋势或动作建议）
+如果某个板块过去 24 小时确实没有高价值新内容，可简短注明"今日暂无重点更新"或略过。"""
 
     create_kwargs = {
         "model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.3,
+        "max_tokens": 1800,
     }
     # DeepSeek 混合推理模型默认开启思考模式，日报筛选关闭思考可大幅节省输出 token 费用
     if "deepseek.com" in base_url:
@@ -113,7 +170,7 @@ def send_email(content):
     receiver = os.environ["EMAIL_RECEIVER"]
 
     beijing_date = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
-    subject = f"【AI 社区日报】Gemini / Antigravity / Codex 精选 ({beijing_date})"
+    subject = f"【AI 每日情报】Google / OpenAI / Claude 与全球/中国 AI 热点 ({beijing_date})"
 
     msg = MIMEText(content, "plain", "utf-8")
     msg["From"] = formataddr((str(Header("AI 情报助手", "utf-8")), sender))
