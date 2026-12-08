@@ -1,0 +1,108 @@
+import calendar
+import os
+import smtplib
+from datetime import datetime, timedelta, timezone
+from email.header import Header
+from email.mime.text import MIMEText
+from email.utils import formataddr
+
+import feedparser
+from openai import OpenAI
+
+# 1. 核心订阅源列表（覆盖 Gemini, Antigravity, OpenAI Codex 官方论坛与高频社区）
+RSS_FEEDS = {
+    "Google AI 论坛 - Antigravity": "https://discuss.ai.google.dev/c/antigravity/64.rss",
+    "Google AI 论坛 - Gemini": "https://discuss.ai.google.dev/c/gemini-api/4.rss",
+    "OpenAI 开发者社区": "https://community.openai.com/latest.rss",
+    "Gemini CLI 官方讨论区": "https://github.com/google-gemini/gemini-cli/discussions.atom",
+    "OpenAI Codex CLI 更新日志": "https://github.com/openai/codex/releases.atom",
+    "Reddit - Google Antigravity": "https://www.reddit.com/r/google_antigravity/.rss",
+    "Reddit - ClaudeCode/AI CLI": "https://www.reddit.com/r/ClaudeCode/.rss",
+    "Linux.do 开发调优板块": "https://linux.do/c/develop/4.rss",
+}
+
+USER_AGENT = "Mozilla/5.0 (compatible; AIDailyDigest/1.0)"
+
+
+def fetch_recent_posts(hours=24):
+    """抓取过去 24 小时内的所有新帖"""
+    cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
+    collected = []
+
+    for source_name, url in RSS_FEEDS.items():
+        try:
+            feed = feedparser.parse(url, agent=USER_AGENT)
+            for entry in feed.entries:
+                published_parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+                if not published_parsed:
+                    continue
+                pub_dt = datetime.fromtimestamp(
+                    calendar.timegm(published_parsed), tz=timezone.utc
+                )
+                if pub_dt >= cutoff_time:
+                    title = entry.get("title", "无标题").strip()
+                    link = entry.get("link", "")
+                    summary = entry.get("summary", "")[:350].replace("\n", " ")
+                    collected.append(
+                        f"- [{source_name}] {title}\n  链接: {link}\n  摘要: {summary}"
+                    )
+        except Exception as e:
+            print(f"抓取失败 {source_name}: {e}")
+
+    return "\n".join(collected)
+
+
+def summarize_with_ai(raw_posts):
+    """调用大模型过滤水帖并整理为中文简报"""
+    if not raw_posts.strip():
+        return "过去 24 小时内暂无 Gemini / Antigravity / Codex 相关的新动态。"
+
+    # 兼容 OpenAI / DeepSeek / Gemini (OpenAI 兼容接口)
+    client = OpenAI(
+        api_key=os.environ["LLM_API_KEY"],
+        base_url=os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1",
+    )
+
+    prompt = f"""你是一个资深 AI 开发者情报助手。以下是过去 24 小时从各大技术社区抓取的帖子列表：
+
+{raw_posts}
+
+请严格按以下要求整理成一封结构清晰的中文每日简报（纯文本或轻量排版，方便邮件阅读）：
+1. **严格过滤**：只保留与 **Gemini / Gemini CLI、Google Antigravity、OpenAI Codex** 强相关的帖子；剔除无关话题、纯灌水或无实质内容的求助帖。
+2. **重点提炼**：优先提取【官方新功能与更新】、【配额(Quota)与重置规则变化】、【实战配置技巧与避坑经验】。
+3. **输出格式**：按主题分类（如：一、Google Antigravity 与 Gemini；二、OpenAI Codex；三、社区实战与避坑），每条用 1-2 句话概括核心结论，并附上原帖链接。如果没有某类内容则略过该分类。"""
+
+    response = client.chat.completions.create(
+        model=os.environ.get("LLM_MODEL") or "gpt-4o-mini",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.3,
+    )
+    return response.choices[0].message.content
+
+
+def send_email(content):
+    """通过 SMTP 发送邮件"""
+    smtp_server = os.environ["SMTP_SERVER"]  # 例如 smtp.gmail.com 或 smtp.qq.com
+    smtp_port = int(os.environ.get("SMTP_PORT") or 465)
+    sender = os.environ["EMAIL_SENDER"]
+    password = os.environ["EMAIL_PASSWORD"]  # 邮箱应用专用密码 / SMTP 授权码
+    receiver = os.environ["EMAIL_RECEIVER"]
+
+    beijing_date = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    subject = f"【AI 社区日报】Gemini / Antigravity / Codex 精选 ({beijing_date})"
+
+    msg = MIMEText(content, "plain", "utf-8")
+    msg["From"] = formataddr((str(Header("AI 情报助手", "utf-8")), sender))
+    msg["To"] = receiver
+    msg["Subject"] = Header(subject, "utf-8")
+
+    with smtplib.SMTP_SSL(smtp_server, smtp_port) as server:
+        server.login(sender, password)
+        server.sendmail(sender, [receiver], msg.as_string())
+    print("邮件发送成功！")
+
+
+if __name__ == "__main__":
+    posts = fetch_recent_posts(hours=24)
+    digest = summarize_with_ai(posts)
+    send_email(digest)
