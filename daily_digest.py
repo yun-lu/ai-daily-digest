@@ -25,27 +25,39 @@ USER_AGENT = "Mozilla/5.0 (compatible; AIDailyDigest/1.0)"
 
 
 def fetch_recent_posts(hours=24):
-    """抓取过去 24 小时内的所有新帖"""
+    """严格抓取过去 24 小时内新发布的帖子（过滤被顶起来的陈年旧帖）"""
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
+    beijing_tz = timezone(timedelta(hours=8))
     collected = []
 
     for source_name, url in RSS_FEEDS.items():
         try:
             feed = feedparser.parse(url, agent=USER_AGENT)
+            is_release_feed = url.endswith("releases.atom")
             for entry in feed.entries:
-                published_parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+                # 优先严格使用原始发布时间，避免旧帖被新回复顶起后混入日报
+                # 仅在 GitHub Releases 这类可能只有 updated 字段的源中回退到 updated_parsed
+                published_parsed = entry.get("published_parsed")
+                if not published_parsed and is_release_feed:
+                    published_parsed = entry.get("updated_parsed")
                 if not published_parsed:
                     continue
+
                 pub_dt = datetime.fromtimestamp(
                     calendar.timegm(published_parsed), tz=timezone.utc
                 )
-                if pub_dt >= cutoff_time:
-                    title = entry.get("title", "无标题").strip()
-                    link = entry.get("link", "")
-                    summary = entry.get("summary", "")[:350].replace("\n", " ")
-                    collected.append(
-                        f"- [{source_name}] {title}\n  链接: {link}\n  摘要: {summary}"
-                    )
+                if pub_dt < cutoff_time:
+                    continue
+
+                pub_bj = pub_dt.astimezone(beijing_tz).strftime("%Y-%m-%d %H:%M")
+                title = entry.get("title", "无标题").strip()
+                link = entry.get("link", "")
+                summary = entry.get("summary", "")[:350].replace("\n", " ")
+                collected.append(
+                    f"- [{source_name}] ({pub_bj} 北京时间) {title}\n"
+                    f"  链接: {link}\n"
+                    f"  摘要: {summary}"
+                )
         except Exception as e:
             print(f"抓取失败 {source_name}: {e}")
 
@@ -53,9 +65,13 @@ def fetch_recent_posts(hours=24):
 
 
 def summarize_with_ai(raw_posts):
-    """调用大模型过滤水帖并整理为中文简报"""
+    """调用大模型过滤水帖与过时内容，整理为中文简报"""
     if not raw_posts.strip():
         return "过去 24 小时内暂无 Gemini / Antigravity / Codex 相关的新动态。"
+
+    beijing_now = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime(
+        "%Y-%m-%d %H:%M"
+    )
 
     # 兼容 OpenAI / DeepSeek / Gemini (OpenAI 兼容接口)
     base_url = os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1"
@@ -64,14 +80,16 @@ def summarize_with_ai(raw_posts):
         base_url=base_url,
     )
 
-    prompt = f"""你是一个资深 AI 开发者情报助手。以下是过去 24 小时从各大技术社区抓取的帖子列表：
+    prompt = f"""你是一个资深 AI 开发者情报助手。当前北京时间是 {beijing_now}。
+以下是抓取到的过去 24 小时内的技术社区帖子列表（每条均附带北京时间发布时间）：
 
 {raw_posts}
 
 请严格按以下要求整理成一封结构清晰的中文每日简报（纯文本或轻量排版，方便邮件阅读）：
-1. **严格过滤**：只保留与 **Gemini / Gemini CLI、Google Antigravity、OpenAI Codex** 强相关的帖子；剔除无关话题、纯灌水或无实质内容的求助帖。
-2. **重点提炼**：优先提取【官方新功能与更新】、【配额(Quota)与重置规则变化】、【实战配置技巧与避坑经验】。
-3. **输出格式**：按主题分类（如：一、Google Antigravity 与 Gemini；二、OpenAI Codex；三、社区实战与避坑），每条用 1-2 句话概括核心结论，并附上原帖链接。如果没有某类内容则略过该分类。"""
+1. **严格把控时效性**：这是每日情报简报，**只保留过去 24 小时内真正新发布的动态**；坚决剔除置顶帖、长期汇总贴、被新评论顶起来的旧帖，以及明显涉及过时日期或旧版本的陈旧信息。
+2. **严格过滤主题**：只保留与 **Gemini / Gemini CLI、Google Antigravity、OpenAI Codex** 强相关的帖子；剔除无关话题、纯灌水或无实质内容的求助帖。
+3. **重点提炼**：优先提取【官方新功能与更新】、【配额(Quota)与重置规则变化】、【实战配置技巧与避坑经验】。
+4. **输出格式**：按主题分类（如：一、Google Antigravity 与 Gemini；二、OpenAI Codex；三、社区实战与避坑），每条标注发布时间（如 `[MM-DD HH:MM]`），用 1-2 句话概括核心结论并附上原帖链接。如果某类没有符合时效性的内容则略过该分类；如果全部都没有，请直接回复"过去 24 小时内暂无值得关注的新动态"。"""
 
     create_kwargs = {
         "model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
