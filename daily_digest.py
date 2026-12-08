@@ -58,9 +58,10 @@ def summarize_with_ai(raw_posts):
         return "过去 24 小时内暂无 Gemini / Antigravity / Codex 相关的新动态。"
 
     # 兼容 OpenAI / DeepSeek / Gemini (OpenAI 兼容接口)
+    base_url = os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1"
     client = OpenAI(
         api_key=os.environ["LLM_API_KEY"],
-        base_url=os.environ.get("LLM_BASE_URL") or "https://api.openai.com/v1",
+        base_url=base_url,
     )
 
     prompt = f"""你是一个资深 AI 开发者情报助手。以下是过去 24 小时从各大技术社区抓取的帖子列表：
@@ -72,11 +73,16 @@ def summarize_with_ai(raw_posts):
 2. **重点提炼**：优先提取【官方新功能与更新】、【配额(Quota)与重置规则变化】、【实战配置技巧与避坑经验】。
 3. **输出格式**：按主题分类（如：一、Google Antigravity 与 Gemini；二、OpenAI Codex；三、社区实战与避坑），每条用 1-2 句话概括核心结论，并附上原帖链接。如果没有某类内容则略过该分类。"""
 
-    response = client.chat.completions.create(
-        model=os.environ.get("LLM_MODEL") or "gpt-4o-mini",
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.3,
-    )
+    create_kwargs = {
+        "model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.3,
+    }
+    # DeepSeek 混合推理模型默认开启思考模式，日报筛选关闭思考可大幅节省输出 token 费用
+    if "deepseek.com" in base_url:
+        create_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+
+    response = client.chat.completions.create(**create_kwargs)
     return response.choices[0].message.content
 
 
