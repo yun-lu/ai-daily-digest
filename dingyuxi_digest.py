@@ -3,17 +3,15 @@ import html
 import json
 import os
 import re
-import smtplib
 import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from email.header import Header
-from email.mime.text import MIMEText
-from email.utils import formataddr
 
 import feedparser
 from openai import OpenAI
+
+from email_utils import call_llm_with_thinking, save_daily_archive, send_html_email
 
 # 1. 第一/二优先级：中国国内主流媒体信源（新浪/网易/搜狐/腾讯/澎湃/中华网/北青网/微博/人民网）
 DOMESTIC_SITES = (
@@ -203,66 +201,46 @@ def summarize_with_ai(raw_updates):
     )
 
     prompt = f"""你是一个贴心、靠谱的「丁禹兮每日追星情报小助手」。当前北京时间是 {beijing_now}。
-以下是过去 24 小时内从微博/抖音/头条热榜及全网新闻抓取到的丁禹兮最新动态（附带北京时间）：
+以下是过去 24 小时内从微博/抖音/头条/百度热榜及国内主流娱乐媒体抓取到的丁禹兮最新动态（附带北京时间）：
 
 {raw_updates}
 
-请按以下要求整理成一封简洁、温暖、好读的【丁禹兮每日追星日报】（纯文本轻量排版）：
-1. **严格保鲜与净化**：只保留过去 24 小时内的新鲜动态；坚决过滤恶意黑稿、造谣引战、低质营销号水文和重复报道（同一件事只合并写一条）。
-2. **按三大板块输出**（每条前标 `[MM-DD HH:MM]` 或热榜名次，用 1-2 句轻快清晰的语言讲明重点，并附原链接）：
-   - **一、今日热搜与重磅官宣**（微博/抖音/头条热搜、新剧官宣、品牌代言、杂志大片、盛典活动等；若今日无热搜可略过）
-   - **二、影视综艺与日常营业**（新剧进展、路透、综艺片段、采访、直播、工作室营业、圈内互动等）
-   - **三、今日追星小贴士**（1-2 句温馨小结，如果有即将到来的播出/直播/活动行程重点提醒一下）"""
+请按以下要求整理成一封简洁、温暖、好读的【丁禹兮每日追星日报】（使用标准 Markdown 排版）：
+1. **开头速读提示（必须输出）**：第一行必须以 `> 速读提示：` 开头，用 1-2 句轻快的话总结今天丁禹兮最值得关注的热点或营业动态。
+2. **严格保鲜与净化**：只保留过去 24 小时内的新鲜动态；过滤恶意黑稿、造谣引战、低质营销号水文和重复报道（同一件事合并为一条）。
+3. **纯净输出（禁止元注释）**：直接输出正式日报，严禁写任何“说明：已剔除…”、“注：共XX条，未凑数”等奇怪的说明文字。
+4. **按三大板块输出**（使用 `## 一、...` 标题和有序列表 `1. `，每条格式为 `1. [MM-DD HH:MM] **核心动态**：用 1-2 句轻快清晰的语言讲明重点 [查看原文](完整链接)`）：
+   - `## 一、今日热搜与重磅官宣`（微博/抖音/头条/百度热搜、新剧官宣、品牌代言、杂志大片、盛典活动等；若今日无热搜可略过该板块）
+   - `## 二、影视综艺与日常营业`（新剧进展、路透、综艺片段、采访、直播、工作室营业、圈内互动等）
+   - `## 三、今日追星小贴士`（1-2 句温馨小结，如果有即将到来的播出/直播/活动行程重点提醒一下）"""
 
-    create_kwargs = {
-        "model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.4,
-        "max_tokens": 1500,
-    }
-    # DeepSeek 开启思考模式，并调大 max_tokens（思考过程与正文共享输出预算，避免正文截断）
-    if "deepseek.com" in base_url:
-        create_kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
-        create_kwargs["max_tokens"] = 8192
-
-    response = client.chat.completions.create(**create_kwargs)
-    return (response.choices[0].message.content or "").strip()
+    return call_llm_with_thinking(
+        client=client,
+        model=os.environ.get("LLM_MODEL") or "gpt-4o-mini",
+        prompt=prompt,
+        base_url=base_url,
+        temperature=0.4,
+        thinking_max_tokens=32768,
+        fallback_max_tokens=2500,
+    )
 
 
 def send_email(content):
-    """通过 SMTP 独立发送邮件"""
-    smtp_server = os.environ["SMTP_SERVER"]
-    smtp_port = int(os.environ.get("SMTP_PORT") or 465)
-    sender = os.environ["EMAIL_SENDER"]
-    password = os.environ["EMAIL_PASSWORD"]
-    raw_receivers = os.environ["DINGYUXI_EMAIL_RECEIVER"]
-    receivers = [
-        r.strip() for r in re.split(r"[,，;；、\s]+", raw_receivers) if r.strip()
-    ]
-    if not receivers:
-        raise ValueError("DINGYUXI_EMAIL_RECEIVER 未配置有效的收件邮箱")
-
-    beijing_date = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    """通过 SMTP 独立发送美化 HTML 邮件，并归档供每周总结使用"""
+    beijing_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    beijing_date = beijing_now.strftime("%Y-%m-%d")
     subject = f"【丁禹兮每日动态】最新热搜、影视综艺与营业速递 ({beijing_date})"
 
-    failed = []
-    with smtplib.SMTP_SSL(smtp_server, smtp_port) as server:
-        server.login(sender, password)
-        for receiver in receivers:
-            try:
-                msg = MIMEText(content, "plain", "utf-8")
-                msg["From"] = formataddr((str(Header("丁禹兮情报站", "utf-8")), sender))
-                msg["To"] = receiver
-                msg["Subject"] = Header(subject, "utf-8")
-                server.sendmail(sender, [receiver], msg.as_string())
-                print(f"发送成功 -> {receiver}")
-            except Exception as e:
-                print(f"发送失败 -> {receiver}: {e}")
-                failed.append(receiver)
-
-    if len(failed) == len(receivers):
-        raise RuntimeError(f"所有收件邮箱均发送失败: {failed}")
-    print(f"丁禹兮每日动态发送完成：成功 {len(receivers) - len(failed)} 个。")
+    send_html_email(
+        subject=subject,
+        sender_name="丁禹兮情报站",
+        md_content=content,
+        receivers_raw=os.environ["DINGYUXI_EMAIL_RECEIVER"],
+        accent_color="#7c3aed",
+        header_emoji="✨",
+        subtitle=f"{beijing_date} · 北京时间 {beijing_now.strftime('%H:%M')} 推送 · 实时追星速递",
+    )
+    save_daily_archive("dingyuxi", content, date_str=beijing_date)
 
 
 if __name__ == "__main__":

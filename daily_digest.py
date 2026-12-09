@@ -3,15 +3,13 @@ import html
 import json
 import os
 import re
-import smtplib
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from email.header import Header
-from email.mime.text import MIMEText
-from email.utils import formataddr
 
 import feedparser
 from openai import OpenAI
+
+from email_utils import call_llm_with_thinking, save_daily_archive, send_html_email
 
 # 1. 核心订阅源列表（覆盖 Google AI / OpenAI / Claude + 全球热门 AI + 中国国内热门 AI）
 RSS_FEEDS = {
@@ -166,51 +164,43 @@ def summarize_with_ai(raw_posts):
 
 {raw_posts}
 
-请严格按以下要求整理成一封高信息密度、结构清晰的中文每日 AI 情报简报（纯文本或轻量排版，方便邮件快速阅读）：
-1. **严格把控时效性**：只保留过去 24 小时内真正新发布的内容；坚决剔除置顶帖、长期汇总贴、被新回复顶起的旧帖，以及明显涉及过时日期或旧版本的信息。
-2. **宁缺毋滥、优先热门**：剔除无关的泛科技/消费新闻、纯灌水、低价值求助帖和软文广告；优先挑选**高热度、大厂动态、新模型/新工具发布、配额/价格变动、重磅开源项目及实战避坑**。
-3. **按四大板块输出**（每条前标注北京时间 `[MM-DD HH:MM]`，用 1-2 句话讲清核心事实/结论并附上原链接；同类重复报道请合并为一条）：
-   - **一、Google AI / OpenAI / Claude 核心动态**（重点覆盖 Gemini、Gemini CLI、Google Antigravity、OpenAI / Codex、Anthropic / Claude / Claude Code 的官方更新、配额变化与社区实战避坑）
-   - **二、全球 AI 热门动态**（海外 AI 大厂、开源模型/Hugging Face/LocalLLaMA 热门项目、行业重大事件与前沿进展）
-   - **三、中国国内 AI 热门动态**（DeepSeek、通义千问 Qwen、豆包、Kimi、智谱 GLM、MiniMax 等国产大模型与国内 AI 行业/开发者社区热点）
-   - **四、今日风向速览**（用 2-3 句话提炼今天最值得关注的趋势或动作建议）
-如果某个板块过去 24 小时确实没有高价值新内容，可简短注明"今日暂无重点更新"或略过。"""
+请严格按以下要求整理成一封高信息密度、结构清晰的中文【AI 每日情报】（使用标准 Markdown 排版）：
+1. **开头速读提示（必须输出）**：第一行必须以 `> 速读提示：` 开头，用 2-3 句话高度概括今天最值得关注的 3 个核心亮点。
+2. **严格把控时效性与热度**：只保留过去 24 小时内真正新发布的内容；优先挑选**高热度、大厂动态、新模型/新工具发布、配额/价格变动、重磅开源项目及实战避坑**；同类重复报道合并为一条。
+3. **纯净输出（严禁元注释）**：直接输出正式日报，严禁写任何“说明：已剔除…”、“注：共XX条，未凑数”或免责声明等自言自语。
+4. **按四大板块输出**（使用 `## 一、...` 标题和有序列表 `1. `，每条格式为 `1. [MM-DD HH:MM] **核心主体/标题**：用 1-2 句话讲清核心结论 [查看原文](完整链接)`）：
+   - `## 一、Google AI / OpenAI / Claude 核心动态`（重点覆盖 Gemini、Gemini CLI、Google Antigravity、OpenAI / Codex、Anthropic / Claude / Claude Code 的官方更新、配额变化与社区实战避坑）
+   - `## 二、全球 AI 热门动态`（海外 AI 大厂、开源模型/Hugging Face/LocalLLaMA 热门项目、行业重大事件与前沿进展）
+   - `## 三、中国国内 AI 热门动态`（DeepSeek、通义千问 Qwen、豆包、Kimi、智谱 GLM、MiniMax 等国产大模型与国内 AI 行业/开发者社区热点）
+   - `## 四、今日风向速览`（用 2-3 条简短要点提炼今天最值得关注的趋势或动作建议）"""
 
-    create_kwargs = {
-        "model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.3,
-        "max_tokens": 1800,
-    }
-    # DeepSeek 开启思考模式，并调大 max_tokens（思考过程与正文共享输出预算，避免正文截断）
-    if "deepseek.com" in base_url:
-        create_kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
-        create_kwargs["max_tokens"] = 8192
-
-    response = client.chat.completions.create(**create_kwargs)
-    return (response.choices[0].message.content or "").strip()
+    return call_llm_with_thinking(
+        client=client,
+        model=os.environ.get("LLM_MODEL") or "gpt-4o-mini",
+        prompt=prompt,
+        base_url=base_url,
+        temperature=0.3,
+        thinking_max_tokens=32768,
+        fallback_max_tokens=3000,
+    )
 
 
 def send_email(content):
-    """通过 SMTP 发送邮件"""
-    smtp_server = os.environ["SMTP_SERVER"]  # 例如 smtp.gmail.com 或 smtp.qq.com
-    smtp_port = int(os.environ.get("SMTP_PORT") or 465)
-    sender = os.environ["EMAIL_SENDER"]
-    password = os.environ["EMAIL_PASSWORD"]  # 邮箱应用专用密码 / SMTP 授权码
-    receiver = os.environ["EMAIL_RECEIVER"]
-
-    beijing_date = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    """发送美化后的 HTML 每日情报邮件，并归档供每周总结使用"""
+    beijing_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    beijing_date = beijing_now.strftime("%Y-%m-%d")
     subject = f"【AI 每日情报】Google / OpenAI / Claude 与全球/中国 AI 热点 ({beijing_date})"
 
-    msg = MIMEText(content, "plain", "utf-8")
-    msg["From"] = formataddr((str(Header("AI 情报助手", "utf-8")), sender))
-    msg["To"] = receiver
-    msg["Subject"] = Header(subject, "utf-8")
-
-    with smtplib.SMTP_SSL(smtp_server, smtp_port) as server:
-        server.login(sender, password)
-        server.sendmail(sender, [receiver], msg.as_string())
-    print("邮件发送成功！")
+    send_html_email(
+        subject=subject,
+        sender_name="AI 情报助手",
+        md_content=content,
+        receivers_raw=os.environ["EMAIL_RECEIVER"],
+        accent_color="#2563eb",
+        header_emoji="🤖",
+        subtitle=f"{beijing_date} · 北京时间 {beijing_now.strftime('%H:%M')} 推送 · 覆盖全球与中国 AI 核心动态",
+    )
+    save_daily_archive("ai", content, date_str=beijing_date)
 
 
 if __name__ == "__main__":

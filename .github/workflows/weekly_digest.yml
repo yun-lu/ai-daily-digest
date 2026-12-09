@@ -1,0 +1,40 @@
+name: Weekly Summary Digest
+
+on:
+  # 由 cron-job.org 每周日北京时间 07:30 通过 GitHub API 触发（亦支持手动运行）
+  workflow_dispatch:
+    inputs:
+      categories:
+        description: "要发送周报的频道（逗号分隔，默认全部：ai,gongkao,dingyuxi）"
+        required: false
+        default: "ai,gongkao,dingyuxi"
+
+jobs:
+  run-weekly-digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate and send weekly summaries
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_RECEIVER: ${{ secrets.EMAIL_RECEIVER }}
+          GONGKAO_EMAIL_RECEIVERS: ${{ secrets.GONGKAO_EMAIL_RECEIVERS }}
+          DINGYUXI_EMAIL_RECEIVER: ${{ secrets.DINGYUXI_EMAIL_RECEIVER }}
+          WEEKLY_CATEGORIES: ${{ github.event.inputs.categories || 'ai,gongkao,dingyuxi' }}
+        run: python weekly_digest.py

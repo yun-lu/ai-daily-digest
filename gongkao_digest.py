@@ -3,16 +3,14 @@ import html
 import json
 import os
 import re
-import smtplib
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from email.header import Header
-from email.mime.text import MIMEText
-from email.utils import formataddr
 
 import feedparser
 from openai import OpenAI
+
+from email_utils import call_llm_with_thinking, save_daily_archive, send_html_email
 
 # 1. 第一优先级：中国国内官媒直连 RSS（链接直达国内官网，无需经过 Google）
 DOMESTIC_RSS_FEEDS = {
@@ -296,69 +294,49 @@ def summarize_with_ai(raw_news):
     )
 
     prompt = f"""你是一位资深中国公务员考试（国考）与江苏省公务员考试（苏考）/江苏事业单位考试（公共基础知识）时政教研专家。当前北京时间是 {beijing_now}。
-以下是过去 24 小时内抓取到的中国国内权威官媒、政务动态、热搜要闻及少量国际辅助参考（均附带来源与北京时间）：
+以下是过去 24 小时内抓取到的中国国内权威官媒、江苏官媒、政务动态、热搜要闻及少量国际辅助参考（均附带来源与北京时间）：
 
 {raw_news}
 
-请严格按以下要求，整理成一封简洁高效、适合早晨通勤速读的【公考时政日报】（纯文本轻量排版）：
-1. **国内信源为主，国外仅作辅助**：核心条目必须优先采用**人民网、新华网、央视、中新网、半月谈/求是、澎湃、新华日报、每日60秒、微博/百度热搜**等中国国内权威信源；标注 `[国际视角辅助]` 的外网/国际条目仅在涉及重大外交或国际经贸时作为 1-2 条辅助补充，不可喧宾夺主。
-2. **每板块充实精选 10-15 条（精炼不水字数）**：坚决剔除娱乐八卦、社会奇闻、商业广告和明显过时的旧闻；同类新闻合并去重，每条标注 `[MM-DD HH:MM]`，用 **1 句精炼的考点化语言**概括（突出时间、主体、关键数字/提法），并附原链接。
-3. **严格按三大板块输出**：
-   - **一、全国公考核心时政（10-15 条，国考/省考/公基通用）**：精选中央重大会议与讲话、国务院及部委新政、重大科技突破、重要法律法规、民生数据及重要外交动态。
-   - **二、江苏公考与事业编专项热点（10-15 条，苏考/江苏公基重点）**：精选江苏省委省政府重点部署与人事、长三角一体化、江苏新质生产力/经济大省挑大梁、江苏民生政策及江苏公务员/事业编招考最新动态（若 24 小时内江苏真实有效素材略少于 10 条，则如实全部列出，绝不编造凑数）。
-   - **三、今日考点速记 & 申论素材**
-     - 【行测常识/公基速记】：提炼 3-5 个今日可直接背诵的精准考点（会议名、首创成果、关键数据、新规要点）
-     - 【申论金句/角度】：提炼 1-2 条可直接用于申论写作的规范表述，并注明适用主题（如高质量发展、基层治理、科技创新、民生保障等）"""
+请严格按以下要求，整理成一封简洁高效、适合早晨通勤速读的【公考时政日报】（使用标准 Markdown 排版）：
+1. **开头速读提示（必须输出）**：第一行必须以 `> 速读提示：` 开头，用 2-3 句话提炼今天全国与江苏最核心的 3 个必看考点。
+2. **国内信源为主，国外仅作辅助**：核心条目优先采用人民网、新华网、央视、中新网、交汇点/中国江苏网、江苏省政府、每日60秒、微博/百度热搜等中国国内权威信源；标注 `[国际视角辅助]` 的国际条目仅在涉及重大外交或经贸时最多保留 1-2 条。
+3. **每板块精选 10-15 条（有实料才列，绝不编造）**：剔除娱乐八卦、社会奇闻、商业广告和过时旧闻；同类新闻合并去重，每条格式为 `1. [MM-DD HH:MM] **核心主体/事件**：用 1 句精炼的考点化语言概括（突出主体、关键数字与政策提法） [查看原文](完整链接)`。
+4. **纯净输出（严禁输出任何元注释）**：直接输出正式日报，**绝对不要**在文首或文末写任何诸如“说明：已剔除娱乐八卦…”、“注：24小时内有效素材共XX条，已如实列出，未凑数”之类的自言自语或说明文字。
+5. **严格按三大板块输出**：
+   - `## 一、全国公考核心时政`（10-15 条，国考/省考/公基通用：中央重大会议与讲话、国务院及部委新政、重大科技突破、重要法律法规、民生数据及重要外交动态）
+   - `## 二、江苏公考与事业编专项热点`（10-15 条，苏考/江苏公基重点：江苏省委省政府重点部署、长三角一体化、江苏新质生产力/经济大省挑大梁、江苏民生政策及江苏招考动态）
+   - `## 三、今日考点速记 & 申论素材`
+     - `### 行测常识 / 公基速记`：3-5 条可直接背诵的精准考点（会议名、首创成果、关键数据、新规要点）
+     - `### 申论金句 / 写作角度`：1-2 条可直接用于申论写作的规范表述，并注明适用主题"""
 
-    create_kwargs = {
-        "model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.3,
-        "max_tokens": 4000,
-    }
-    # DeepSeek 开启思考模式，并调大 max_tokens（思考过程与正文共享输出预算，避免正文截断）
-    if "deepseek.com" in base_url:
-        create_kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
-        create_kwargs["max_tokens"] = 12000
-
-    response = client.chat.completions.create(**create_kwargs)
-    return (response.choices[0].message.content or "").strip()
+    return call_llm_with_thinking(
+        client=client,
+        model=os.environ.get("LLM_MODEL") or "gpt-4o-mini",
+        prompt=prompt,
+        base_url=base_url,
+        temperature=0.3,
+        thinking_max_tokens=32768,
+        fallback_max_tokens=4500,
+    )
 
 
 def send_email(content):
-    """通过 SMTP 逐个独立发送邮件，收件人互不可见且互不干扰（支持 QQ / 126 / Gmail 等任意邮箱）"""
-    smtp_server = os.environ["SMTP_SERVER"]
-    smtp_port = int(os.environ.get("SMTP_PORT") or 465)
-    sender = os.environ["EMAIL_SENDER"]
-    password = os.environ["EMAIL_PASSWORD"]
-    raw_receivers = os.environ["GONGKAO_EMAIL_RECEIVERS"]
-    receivers = [
-        r.strip() for r in re.split(r"[,，;；、\s]+", raw_receivers) if r.strip()
-    ]
-    if not receivers:
-        raise ValueError("GONGKAO_EMAIL_RECEIVERS 未配置有效的收件邮箱")
-
-    beijing_date = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    """通过 SMTP 逐个独立发送美化 HTML 邮件（互不可见、互不干扰），并归档供每周总结使用"""
+    beijing_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    beijing_date = beijing_now.strftime("%Y-%m-%d")
     subject = f"【公考时政日报】国考 & 江苏公考/事业编热点 ({beijing_date})"
 
-    failed = []
-    with smtplib.SMTP_SSL(smtp_server, smtp_port) as server:
-        server.login(sender, password)
-        for receiver in receivers:
-            try:
-                msg = MIMEText(content, "plain", "utf-8")
-                msg["From"] = formataddr((str(Header("公考时政助手", "utf-8")), sender))
-                msg["To"] = receiver
-                msg["Subject"] = Header(subject, "utf-8")
-                server.sendmail(sender, [receiver], msg.as_string())
-                print(f"发送成功 -> {receiver}")
-            except Exception as e:
-                print(f"发送失败 -> {receiver}: {e}")
-                failed.append(receiver)
-
-    if len(failed) == len(receivers):
-        raise RuntimeError(f"所有收件邮箱均发送失败: {failed}")
-    print(f"公考时政日报发送完成：成功 {len(receivers) - len(failed)} 个，失败 {len(failed)} 个。")
+    send_html_email(
+        subject=subject,
+        sender_name="公考时政助手",
+        md_content=content,
+        receivers_raw=os.environ["GONGKAO_EMAIL_RECEIVERS"],
+        accent_color="#b91c1c",
+        header_emoji="🏛️",
+        subtitle=f"{beijing_date} · 北京时间 {beijing_now.strftime('%H:%M')} 推送 · 国考 / 苏考 / 江苏事业编时政精选",
+    )
+    save_daily_archive("gongkao", content, date_str=beijing_date)
 
 
 if __name__ == "__main__":
