@@ -14,57 +14,34 @@ from email.utils import formataddr
 import feedparser
 from openai import OpenAI
 
-# 1. 第一优先级：中国国内权威官媒与政务信源（公考/事业编核心主源）
-DOMESTIC_CN_SITES = (
-    "site:news.cn OR site:xinhuanet.com OR site:people.com.cn OR site:gov.cn "
-    "OR site:cctv.com OR site:gmw.cn OR site:chinanews.com.cn OR site:thepaper.cn "
-    "OR site:banyuetan.org OR site:qstheory.cn"
-)
-DOMESTIC_JS_SITES = (
-    "site:xhby.net OR site:jschina.com.cn OR site:jiangsu.gov.cn OR site:news.cn "
-    "OR site:people.com.cn OR site:thepaper.cn OR site:chinanews.com.cn OR site:sina.com.cn"
-)
-
+# 1. 第一优先级：中国国内官媒直连 RSS（链接直达国内官网，无需经过 Google）
 DOMESTIC_RSS_FEEDS = {
-    # === 全国权威官媒直采 ===
     "人民网-时政": "http://www.people.com.cn/rss/politics.xml",
     "人民网-财经政策": "http://www.people.com.cn/rss/finance.xml",
     "人民网-法治": "http://www.people.com.cn/rss/legal.xml",
     "人民网-科技": "http://www.people.com.cn/rss/it.xml",
     "中新网-时政": "https://www.chinanews.com.cn/rss/china.xml",
-    "国内官媒-全国重大时政": (
-        "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote(f'(国务院 OR 中央政治局 OR 新质生产力 OR 政策 OR 民生 OR 航天 OR 国家科技) ({DOMESTIC_CN_SITES}) when:1d')}"
-        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-    ),
-    "半月谈/求是/光明网评论": (
-        "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote('(半月谈 OR 求是 OR 光明日报 OR 学习强国) (时政 OR 评论 OR 民生 OR 治理) when:2d')}"
-        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-    ),
-    # === 江苏本土政务与公考/事业编专项（国内信源） ===
-    "国内媒体-江苏政务与省情": (
-        "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote(f'江苏 (省委 OR 省政府 OR 新华日报 OR 人事 OR 民生政策) ({DOMESTIC_JS_SITES}) when:2d')}"
-        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-    ),
-    "国内媒体-江苏高质量发展与长三角": (
-        "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote(f'江苏 (长三角 OR 新质生产力 OR 经济大省 OR 科技创新 OR 重大项目) ({DOMESTIC_JS_SITES}) when:2d')}"
-        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-    ),
-    "国内媒体-江苏公考与事业编动态": (
-        "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote(f'江苏 (公务员 OR 事业单位 OR 事业编 OR 招考) ({DOMESTIC_JS_SITES}) when:3d')}"
-        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-    ),
 }
 
-# 2. 第二优先级（国外/国际辅助信源）：仅作涉华外交/国际经贸/科技动态的少量辅助补充
+# 2. 第一优先级：江苏五大官方/官媒直采页面（链接直达国内官网，按 URL 日期严控时效）
+JIANGSU_DIRECT_PAGES = [
+    ("人民网-江苏", "http://js.people.com.cn/"),
+    ("新华网-江苏", "http://js.news.cn/"),
+    ("中国新闻网-江苏", "https://www.js.chinanews.com.cn/"),
+    ("中国江苏网", "https://www.jschina.com.cn/"),
+    ("江苏省人民政府", "https://www.jiangsu.gov.cn/"),
+]
+
+# 3. 辅助兜底源（Google News 仅在国内直采条数不足时少量补充，不喧宾夺主）
 AUXILIARY_RSS_FEEDS = {
-    "国际视角辅助(涉华外交/经贸/科技)": (
+    "半月谈/求是/光明网(辅助)": (
         "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote('中国 (外交 OR 经贸 OR 科技 OR 国际合作) -site:sina.com.cn when:1d')}"
+        f"q={urllib.parse.quote('(半月谈 OR 求是 OR 光明日报 OR 学习强国) (时政 OR 评论) when:1d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "国际视角辅助(涉华外交/经贸)": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('中国 (外交 OR 经贸 OR 国际合作) when:1d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
 }
@@ -192,13 +169,81 @@ def _collect_rss(feeds, cutoff_time, beijing_tz, seen_titles, max_per_feed, max_
     return items
 
 
-def fetch_recent_news(hours=24, max_per_feed=12, max_domestic_posts=110):
-    """以中国国内权威信源为主抓取过去 24 小时时政，国外/国际信源仅作少量辅助"""
+def fetch_jiangsu_direct(seen_titles, max_per_site=10, max_total=45):
+    """直接抓取江苏五大官媒/政府官网页面，按 URL 日期严控近 2 天时效，输出真实国内直连 URL"""
+    beijing_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    valid_dates = set()
+    for delta in (0, 1):
+        d = beijing_now - timedelta(days=delta)
+        valid_dates.add(d.strftime("%Y%m%d"))
+        valid_dates.add(d.strftime("%Y/%m%d"))
+        valid_dates.add(d.strftime("%Y/%m/%d"))
+        valid_dates.add(d.strftime("%Y-%m-%d"))
+
+    results = []
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        )
+    }
+
+    for source_name, base_url in JIANGSU_DIRECT_PAGES:
+        if len(results) >= max_total:
+            break
+        try:
+            req = urllib.request.Request(base_url, headers=headers)
+            raw = urllib.request.urlopen(req, timeout=10).read()
+            page_html = raw.decode("utf-8", errors="ignore")
+            if "江苏" not in page_html:
+                page_html = raw.decode("gb18030", errors="ignore")
+
+            count = 0
+            for href, raw_title in re.findall(
+                r'<a[^>]+href="([^"]+)"[^>]*>([^<]{8,55})</a>', page_html
+            ):
+                if count >= max_per_site or len(results) >= max_total:
+                    break
+                href = href.strip()
+                if not href or href.startswith(("javascript:", "#")):
+                    continue
+
+                # 补全相对路径为完整国内直连 URL
+                full_url = urllib.parse.urljoin(base_url, href)
+                # 仅保留 URL 中明确带今天或昨天日期的新鲜稿件，彻底挡掉页面固定栏目旧闻
+                matched_date = next((d for d in valid_dates if d in full_url), None)
+                if not matched_date:
+                    continue
+
+                title = html.unescape(WHITESPACE_RE.sub(" ", raw_title)).strip()
+                if len(title) < 8:
+                    continue
+                norm_title = title[:20]
+                if norm_title in seen_titles:
+                    continue
+                seen_titles.add(norm_title)
+
+                date_tag = beijing_now.strftime("%m-%d")
+                if (beijing_now - timedelta(days=1)).strftime("%Y%m%d") in full_url or (
+                    beijing_now - timedelta(days=1)
+                ).strftime("%Y/%m%d") in full_url:
+                    date_tag = (beijing_now - timedelta(days=1)).strftime("%m-%d")
+
+                results.append(f"- [{source_name}|{date_tag}] {title} | {full_url}")
+                count += 1
+        except Exception as e:
+            print(f"直采 {source_name} 失败: {e}")
+
+    return results
+
+
+def fetch_recent_news(hours=24, max_per_feed=14, max_domestic_posts=70):
+    """以中国国内官媒直连信源为主抓取过去 24 小时时政，Google/国际信源仅作少量辅助"""
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
     beijing_tz = timezone(timedelta(hours=8))
     seen_titles = set()
 
-    # 1. 国内权威官媒 & 江苏本土信源（主源）
+    # 1. 全国官媒直连 RSS（人民网/中新网）
     domestic_rss = _collect_rss(
         DOMESTIC_RSS_FEEDS,
         cutoff_time,
@@ -208,25 +253,29 @@ def fetch_recent_news(hours=24, max_per_feed=12, max_domestic_posts=110):
         max_items=max_domestic_posts,
     )
 
-    # 2. 国内高密度热榜与要闻汇总：每日 60 秒 + 微博热搜 + 百度热搜
+    # 2. 江苏五大官媒/政府官网直采（纯国内直连 URL）
+    jiangsu_direct = fetch_jiangsu_direct(seen_titles, max_per_site=10, max_total=45)
+
+    # 3. 国内高密度热榜与要闻汇总：每日 60 秒 + 微博热搜 + 百度热搜
     daily_60s = fetch_60s_daily()
     weibo_hot = fetch_weibo_hot(limit=15)
     baidu_hot = fetch_baidu_hot(limit=12)
 
-    # 3. 国外/国际视角辅助源（严格限制最多 5 条，仅作涉华外交/国际动态参考）
+    # 4. 国际/Google 仅作少量辅助（最多各 3 条）
     aux_rss = _collect_rss(
         AUXILIARY_RSS_FEEDS,
         cutoff_time,
         beijing_tz,
         seen_titles,
-        max_per_feed=5,
-        max_items=5,
+        max_per_feed=3,
+        max_items=6,
     )
 
-    collected = domestic_rss + daily_60s + weibo_hot + baidu_hot + aux_rss
+    collected = domestic_rss + jiangsu_direct + daily_60s + weibo_hot + baidu_hot + aux_rss
     print(
-        f"共抓取国内权威 RSS {len(domestic_rss)} 条，每日60秒 {len(daily_60s)} 条，"
-        f"微博热搜 {len(weibo_hot)} 条，百度热搜 {len(baidu_hot)} 条，国际辅助 {len(aux_rss)} 条"
+        f"共抓取全国官媒 RSS {len(domestic_rss)} 条，江苏官媒直采 {len(jiangsu_direct)} 条，"
+        f"每日60秒 {len(daily_60s)} 条，微博热搜 {len(weibo_hot)} 条，"
+        f"百度热搜 {len(baidu_hot)} 条，辅助源 {len(aux_rss)} 条"
     )
     return "\n".join(collected)
 
