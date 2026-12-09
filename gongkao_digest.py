@@ -221,25 +221,28 @@ def summarize_with_ai(raw_news):
 
 
 def send_email(content):
-    """通过 SMTP 发送邮件"""
+    """通过 SMTP 发送邮件（支持同时推送给多个收件邮箱，用逗号/分号/换行分隔）"""
     smtp_server = os.environ["SMTP_SERVER"]
     smtp_port = int(os.environ.get("SMTP_PORT") or 465)
     sender = os.environ["EMAIL_SENDER"]
     password = os.environ["EMAIL_PASSWORD"]
-    receiver = os.environ["EMAIL_RECEIVER"]
+    raw_receivers = os.environ["GONGKAO_EMAIL_RECEIVERS"]
+    receivers = [r.strip() for r in re.split(r"[,，;\n]+", raw_receivers) if r.strip()]
+    if not receivers:
+        raise ValueError("GONGKAO_EMAIL_RECEIVERS 未配置有效的收件邮箱")
 
     beijing_date = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
     subject = f"【公考时政日报】国考 & 江苏公考/事业编热点 ({beijing_date})"
 
     msg = MIMEText(content, "plain", "utf-8")
     msg["From"] = formataddr((str(Header("公考时政助手", "utf-8")), sender))
-    msg["To"] = receiver
+    msg["To"] = ", ".join(receivers)
     msg["Subject"] = Header(subject, "utf-8")
 
     with smtplib.SMTP_SSL(smtp_server, smtp_port) as server:
         server.login(sender, password)
-        server.sendmail(sender, [receiver], msg.as_string())
-    print("公考时政日报发送成功！")
+        server.sendmail(sender, receivers, msg.as_string())
+    print(f"公考时政日报发送成功！共发送给 {len(receivers)} 个邮箱。")
 
 
 if __name__ == "__main__":
