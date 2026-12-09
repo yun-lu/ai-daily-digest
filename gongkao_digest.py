@@ -1,8 +1,10 @@
 import calendar
 import html
+import json
 import os
 import re
 import smtplib
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.header import Header
 from email.mime.text import MIMEText
@@ -27,6 +29,11 @@ RSS_FEEDS = {
     "国家重大科技成就": (
         "https://news.google.com/rss/search?"
         "q=%E4%B8%AD%E5%9B%BD+%E8%88%AA%E5%A4%A9+OR+%E9%A6%96%E5%8F%B0+OR+%E7%AA%81%E7%A0%B4+OR+%E5%9B%BD%E5%AE%B6%E7%A7%91%E6%8A%80+when:1d"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "半月谈/求是/学习强国": (
+        "https://news.google.com/rss/search?"
+        "q=(%E5%8D%8A%E6%9C%88%E8%B0%88+OR+%E6%B1%82%E6%98%AF+OR+%E5%AD%A6%E4%B9%A0%E5%BC%BA%E5%9B%BD)+%E6%97%B6%E6%94%BF+OR+%E8%AF%84%E8%AE%BA+when:2d"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
     # === 二、江苏本土时政与公考/事业编专项 ===
@@ -60,8 +67,59 @@ def clean_summary(raw_html, max_len=100):
     return text[:max_len]
 
 
-def fetch_recent_news(hours=24, max_per_feed=7, max_total_posts=70):
-    """严格抓取过去 24 小时内的时政新闻（控制条数与长度以节省 Token）"""
+def fetch_json(url, timeout=8):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+
+def fetch_weibo_hot(limit=20):
+    """抓取微博热搜前 N 条（主源 60s API，备用 UAPIs）"""
+    try:
+        data = fetch_json("https://60s.viki.moe/v2/weibo")
+        items = data.get("data", [])[:limit]
+        lines = []
+        for idx, item in enumerate(items, 1):
+            title = item.get("title", "").strip()
+            link = item.get("link", "")
+            if title:
+                lines.append(f"- [微博热搜#{idx}] {title} | {link}")
+        if lines:
+            return lines
+    except Exception as e:
+        print(f"抓取微博热搜(主源)失败: {e}")
+
+    try:
+        data = fetch_json("https://uapis.cn/api/v1/misc/hotboard?type=weibo")
+        items = data.get("list", [])[:limit]
+        lines = []
+        for item in items:
+            title = item.get("title", "").strip()
+            idx = item.get("index", "")
+            link = item.get("url", "")
+            if title:
+                lines.append(f"- [微博热搜#{idx}] {title} | {link}")
+        return lines
+    except Exception as e:
+        print(f"抓取微博热搜(备用源)失败: {e}")
+        return []
+
+
+def fetch_60s_daily():
+    """抓取每日 60 秒读懂世界（高密度国内/国际当日要闻汇总，极省 Token）"""
+    try:
+        data = fetch_json("https://60s.viki.moe/v2/60s")
+        info = data.get("data", {})
+        date_str = info.get("date", "今日")
+        news_list = info.get("news", [])[:15]
+        return [f"- [每日60秒要闻|{date_str}] {item}" for item in news_list if item]
+    except Exception as e:
+        print(f"抓取每日60秒失败: {e}")
+        return []
+
+
+def fetch_recent_news(hours=24, max_per_feed=6, max_total_posts=65):
+    """严格抓取过去 24 小时内的时政新闻 + 微博热搜 + 每日60秒汇总"""
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
     beijing_tz = timezone(timedelta(hours=8))
     collected = []
@@ -105,7 +163,16 @@ def fetch_recent_news(hours=24, max_per_feed=7, max_total_posts=70):
         except Exception as e:
             print(f"抓取失败 {source_name}: {e}")
 
-    print(f"共抓取并去重保留 {len(collected)} 条 24 小时内时政资讯")
+    # 补充高密度国内热榜：每日 60 秒要闻汇总 + 微博热搜前 20
+    daily_60s = fetch_60s_daily()
+    weibo_hot = fetch_weibo_hot(limit=20)
+    collected.extend(daily_60s)
+    collected.extend(weibo_hot)
+
+    print(
+        f"共抓取 RSS {len(collected) - len(daily_60s) - len(weibo_hot)} 条，"
+        f"每日60秒 {len(daily_60s)} 条，微博热搜 {len(weibo_hot)} 条"
+    )
     return "\n".join(collected)
 
 

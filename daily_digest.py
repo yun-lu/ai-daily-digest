@@ -1,8 +1,10 @@
 import calendar
 import html
+import json
 import os
 import re
 import smtplib
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.header import Header
 from email.mime.text import MIMEText
@@ -62,6 +64,31 @@ def clean_summary(raw_html, max_len=120):
     return text[:max_len]
 
 
+def fetch_weibo_ai_hot(limit=50):
+    """抓取微博热搜并用本地 AI 关键词粗筛，零浪费 Token"""
+    urls = [
+        ("60s", "https://60s.viki.moe/v2/weibo"),
+        ("uapis", "https://uapis.cn/api/v1/misc/hotboard?type=weibo"),
+    ]
+    for kind, url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            data = json.loads(
+                urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
+            )
+            items = data.get("data", []) if kind == "60s" else data.get("list", [])
+            matched = []
+            for idx, item in enumerate(items[:limit], 1):
+                title = item.get("title", "").strip()
+                link = item.get("link") or item.get("url") or ""
+                if title and any(kw in title.lower() for kw in AI_KEYWORDS):
+                    matched.append(f"- [微博热搜#{idx}] {title} | {link}")
+            return matched
+        except Exception as e:
+            print(f"抓取微博热搜({kind})失败: {e}")
+    return []
+
+
 def fetch_recent_posts(hours=24, max_per_feed=6, max_total_posts=80):
     """严格抓取过去 24 小时内新发布的帖子（本地去噪 + 限流，最大化节省 Token）"""
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
@@ -112,7 +139,9 @@ def fetch_recent_posts(hours=24, max_per_feed=6, max_total_posts=80):
         except Exception as e:
             print(f"抓取失败 {source_name}: {e}")
 
-    print(f"共抓取并本地初筛保留 {len(collected)} 条 24 小时内新帖")
+    weibo_ai = fetch_weibo_ai_hot(limit=50)
+    collected.extend(weibo_ai)
+    print(f"共抓取并本地初筛保留 {len(collected)} 条 24 小时内新帖（含微博 AI 热搜 {len(weibo_ai)} 条）")
     return "\n".join(collected)
 
 
