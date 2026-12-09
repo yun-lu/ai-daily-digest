@@ -4,6 +4,7 @@ import json
 import os
 import re
 import smtplib
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.header import Header
@@ -13,43 +14,57 @@ from email.utils import formataddr
 import feedparser
 from openai import OpenAI
 
-# 1. 公考时政权威订阅源（覆盖全国时政 + 江苏政务/发展/公考事业编）
-RSS_FEEDS = {
-    # === 一、全国权威时政（国考/省考/公基核心来源） ===
+# 1. 第一优先级：中国国内权威官媒与政务信源（公考/事业编核心主源）
+DOMESTIC_CN_SITES = (
+    "site:news.cn OR site:xinhuanet.com OR site:people.com.cn OR site:gov.cn "
+    "OR site:cctv.com OR site:gmw.cn OR site:chinanews.com.cn OR site:thepaper.cn "
+    "OR site:banyuetan.org OR site:qstheory.cn"
+)
+DOMESTIC_JS_SITES = (
+    "site:xhby.net OR site:jschina.com.cn OR site:jiangsu.gov.cn OR site:news.cn "
+    "OR site:people.com.cn OR site:thepaper.cn OR site:chinanews.com.cn OR site:sina.com.cn"
+)
+
+DOMESTIC_RSS_FEEDS = {
+    # === 全国权威官媒直采 ===
     "人民网-时政": "http://www.people.com.cn/rss/politics.xml",
     "人民网-财经政策": "http://www.people.com.cn/rss/finance.xml",
     "人民网-法治": "http://www.people.com.cn/rss/legal.xml",
     "人民网-科技": "http://www.people.com.cn/rss/it.xml",
     "中新网-时政": "https://www.chinanews.com.cn/rss/china.xml",
-    "全国重大时政政策": (
+    "国内官媒-全国重大时政": (
         "https://news.google.com/rss/search?"
-        "q=%E5%9B%BD%E5%8A%A1%E9%99%A2+OR+%E4%B8%AD%E5%A4%AE%E6%94%BF%E6%B2%BB%E5%B1%80+OR+%E6%96%B0%E5%8D%8E%E7%A4%BE+%E6%94%BF%E7%AD%96+when:1d"
+        f"q={urllib.parse.quote(f'(国务院 OR 中央政治局 OR 新质生产力 OR 政策 OR 民生 OR 航天 OR 国家科技) ({DOMESTIC_CN_SITES}) when:1d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
-    "国家重大科技成就": (
+    "半月谈/求是/光明网评论": (
         "https://news.google.com/rss/search?"
-        "q=%E4%B8%AD%E5%9B%BD+%E8%88%AA%E5%A4%A9+OR+%E9%A6%96%E5%8F%B0+OR+%E7%AA%81%E7%A0%B4+OR+%E5%9B%BD%E5%AE%B6%E7%A7%91%E6%8A%80+when:1d"
+        f"q={urllib.parse.quote('(半月谈 OR 求是 OR 光明日报 OR 学习强国) (时政 OR 评论 OR 民生 OR 治理) when:2d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
-    "半月谈/求是/学习强国": (
+    # === 江苏本土政务与公考/事业编专项（国内信源） ===
+    "国内媒体-江苏政务与省情": (
         "https://news.google.com/rss/search?"
-        "q=(%E5%8D%8A%E6%9C%88%E8%B0%88+OR+%E6%B1%82%E6%98%AF+OR+%E5%AD%A6%E4%B9%A0%E5%BC%BA%E5%9B%BD)+%E6%97%B6%E6%94%BF+OR+%E8%AF%84%E8%AE%BA+when:2d"
+        f"q={urllib.parse.quote(f'江苏 (省委 OR 省政府 OR 新华日报 OR 人事 OR 民生政策) ({DOMESTIC_JS_SITES}) when:2d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
-    # === 二、江苏本土时政与公考/事业编专项 ===
-    "江苏政务与省情": (
+    "国内媒体-江苏高质量发展与长三角": (
         "https://news.google.com/rss/search?"
-        "q=%E6%B1%9F%E8%8B%8F+%E7%9C%81%E5%A7%94+OR+%E7%9C%81%E6%94%BF%E5%BA%9C+OR+%E6%96%B0%E5%8D%8E%E6%97%A5%E6%8A%A5+when:1d"
+        f"q={urllib.parse.quote(f'江苏 (长三角 OR 新质生产力 OR 经济大省 OR 科技创新 OR 重大项目) ({DOMESTIC_JS_SITES}) when:2d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
-    "江苏高质量发展与长三角": (
+    "国内媒体-江苏公考与事业编动态": (
         "https://news.google.com/rss/search?"
-        "q=%E6%B1%9F%E8%8B%8F+%E9%95%BF%E4%B8%89%E8%A7%92+OR+%E6%96%B0%E8%B4%A8%E7%94%9F%E4%BA%A7%E5%8A%9B+OR+%E7%BB%8F%E6%B5%8E%E5%A4%A7%E7%9C%81+OR+%E6%B0%91%E7%94%9F%E6%94%BF%E7%AD%96+when:1d"
+        f"q={urllib.parse.quote(f'江苏 (公务员 OR 事业单位 OR 事业编 OR 招考) ({DOMESTIC_JS_SITES}) when:3d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
-    "江苏公考与事业编动态": (
+}
+
+# 2. 第二优先级（国外/国际辅助信源）：仅作涉华外交/国际经贸/科技动态的少量辅助补充
+AUXILIARY_RSS_FEEDS = {
+    "国际视角辅助(涉华外交/经贸/科技)": (
         "https://news.google.com/rss/search?"
-        "q=%E6%B1%9F%E8%8B%8F+%E5%85%AC%E5%8A%A1%E5%91%98+OR+%E4%BA%8B%E4%B8%9A%E5%8D%95%E4%BD%8D+OR+%E4%BA%8B%E4%B8%9A%E7%BC%96+when:2d"
+        f"q={urllib.parse.quote('中国 (外交 OR 经贸 OR 科技 OR 国际合作) -site:sina.com.cn when:1d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
 }
@@ -118,21 +133,34 @@ def fetch_60s_daily():
         return []
 
 
-def fetch_recent_news(hours=24, max_per_feed=6, max_total_posts=65):
-    """严格抓取过去 24 小时内的时政新闻 + 微博热搜 + 每日60秒汇总"""
-    cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
-    beijing_tz = timezone(timedelta(hours=8))
-    collected = []
-    seen_titles = set()
+def fetch_baidu_hot(limit=12):
+    """抓取百度热搜前 N 条作为国内社会/时政热点补充"""
+    try:
+        data = fetch_json("https://uapis.cn/api/v1/misc/hotboard?type=baidu")
+        items = data.get("list", [])[:limit]
+        lines = []
+        for item in items:
+            title = item.get("title", "").strip()
+            idx = item.get("index", "")
+            link = item.get("url", "")
+            if title:
+                lines.append(f"- [百度热搜#{idx}] {title} | {link}")
+        return lines
+    except Exception as e:
+        print(f"抓取百度热搜失败: {e}")
+        return []
 
-    for source_name, url in RSS_FEEDS.items():
-        if len(collected) >= max_total_posts:
+
+def _collect_rss(feeds, cutoff_time, beijing_tz, seen_titles, max_per_feed, max_items):
+    items = []
+    for source_name, url in feeds.items():
+        if len(items) >= max_items:
             break
         try:
             feed = feedparser.parse(url, agent=USER_AGENT)
             count = 0
             for entry in feed.entries:
-                if count >= max_per_feed or len(collected) >= max_total_posts:
+                if count >= max_per_feed or len(items) >= max_items:
                     break
 
                 published_parsed = entry.get("published_parsed")
@@ -146,7 +174,6 @@ def fetch_recent_news(hours=24, max_per_feed=6, max_total_posts=65):
                     continue
 
                 title = WHITESPACE_RE.sub(" ", entry.get("title", "无标题")).strip()
-                # 简单标题去重，减少重复新闻浪费 Token
                 norm_title = title[:24]
                 if norm_title in seen_titles:
                     continue
@@ -155,23 +182,51 @@ def fetch_recent_news(hours=24, max_per_feed=6, max_total_posts=65):
                 pub_bj = pub_dt.astimezone(beijing_tz).strftime("%m-%d %H:%M")
                 link = entry.get("link", "")
                 summary = clean_summary(entry.get("summary", ""), max_len=100)
-                collected.append(
+                items.append(
                     f"- [{source_name}|{pub_bj}] {title} | {link}"
                     + (f" | {summary}" if summary else "")
                 )
                 count += 1
         except Exception as e:
             print(f"抓取失败 {source_name}: {e}")
+    return items
 
-    # 补充高密度国内热榜：每日 60 秒要闻汇总 + 微博热搜前 20
+
+def fetch_recent_news(hours=24, max_per_feed=7, max_domestic_posts=70):
+    """以中国国内权威信源为主抓取过去 24 小时时政，国外/国际信源仅作少量辅助"""
+    cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
+    beijing_tz = timezone(timedelta(hours=8))
+    seen_titles = set()
+
+    # 1. 国内权威官媒 & 江苏本土信源（主源）
+    domestic_rss = _collect_rss(
+        DOMESTIC_RSS_FEEDS,
+        cutoff_time,
+        beijing_tz,
+        seen_titles,
+        max_per_feed=max_per_feed,
+        max_items=max_domestic_posts,
+    )
+
+    # 2. 国内高密度热榜与要闻汇总：每日 60 秒 + 微博热搜 + 百度热搜
     daily_60s = fetch_60s_daily()
-    weibo_hot = fetch_weibo_hot(limit=20)
-    collected.extend(daily_60s)
-    collected.extend(weibo_hot)
+    weibo_hot = fetch_weibo_hot(limit=15)
+    baidu_hot = fetch_baidu_hot(limit=12)
 
+    # 3. 国外/国际视角辅助源（严格限制最多 5 条，仅作涉华外交/国际动态参考）
+    aux_rss = _collect_rss(
+        AUXILIARY_RSS_FEEDS,
+        cutoff_time,
+        beijing_tz,
+        seen_titles,
+        max_per_feed=5,
+        max_items=5,
+    )
+
+    collected = domestic_rss + daily_60s + weibo_hot + baidu_hot + aux_rss
     print(
-        f"共抓取 RSS {len(collected) - len(daily_60s) - len(weibo_hot)} 条，"
-        f"每日60秒 {len(daily_60s)} 条，微博热搜 {len(weibo_hot)} 条"
+        f"共抓取国内权威 RSS {len(domestic_rss)} 条，每日60秒 {len(daily_60s)} 条，"
+        f"微博热搜 {len(weibo_hot)} 条，百度热搜 {len(baidu_hot)} 条，国际辅助 {len(aux_rss)} 条"
     )
     return "\n".join(collected)
 
@@ -192,25 +247,25 @@ def summarize_with_ai(raw_news):
     )
 
     prompt = f"""你是一位资深中国公务员考试（国考）与江苏省公务员考试（苏考）/江苏事业单位考试（公共基础知识）时政教研专家。当前北京时间是 {beijing_now}。
-以下是过去 24 小时内抓取到的权威新闻与政务动态（均附带北京时间）：
+以下是过去 24 小时内抓取到的中国国内权威官媒、政务动态、热搜要闻及少量国际辅助参考（均附带来源与北京时间）：
 
 {raw_news}
 
-请严格按以下要求，整理成一封简洁高效、适合早晨通勤 3 分钟速读的【公考时政日报】（纯文本轻量排版）：
-1. **严格把控时效性与考试价值**：只保留过去 24 小时内的新动态；坚决剔除娱乐八卦、社会奇闻、纯地方琐事、商业广告和明显过时的旧闻；优先筛选**高频考点**（中央重大会议与讲话、国务院及部委新政、重大科技突破、重要法律法规、外交大事、江苏省委省政府重点部署、长三角一体化与江苏新质生产力、江苏公考/事业编招考政策）。
-2. **合并去重、精炼表达**：同类新闻合并为一条，每条标注 `[MM-DD HH:MM]`，用 1-2 句**考点化语言**概括（突出时间、主体、关键数字/提法），并附原链接。
-3. **严格按三大板块输出**：
-   - **一、全国公考核心时政（国考/省考/公基通用）**（精选 4-6 条最具命题价值的国内时政、政策、科技、法治或外交要闻）
-   - **二、江苏公考与事业编专项热点（苏考/江苏公基重点）**（精选 3-5 条江苏省级政务、经济大省/新质生产力/长三角、民生政策及江苏公考/事业编招考动态；若当日江苏条数较少则如实精简，不要硬凑）
+请严格按以下要求，整理成一封简洁高效、适合早晨通勤速读的【公考时政日报】（纯文本轻量排版）：
+1. **国内信源为主，国外仅作辅助**：核心条目必须优先采用**人民网、新华网、央视、中新网、半月谈/求是、澎湃、新华日报、每日60秒、微博/百度热搜**等中国国内权威信源；标注 `[国际视角辅助]` 的外网/国际条目仅在涉及重大外交或国际经贸时作为 1-2 条辅助补充，不可喧宾夺主。
+2. **严格控制数量在 10-15 条（高价值、不水字数）**：坚决剔除娱乐八卦、社会奇闻、商业广告和明显过时的旧闻；同类新闻合并去重，每条标注 `[MM-DD HH:MM]`，用 1-2 句**考点化语言**概括（突出时间、主体、关键数字/提法），并附原链接。
+3. **严格按三大板块输出**（一、二板块合计 **10-15 条**）：
+   - **一、全国公考核心时政（6-9 条，国考/省考/公基通用）**：精选中央重大会议与讲话、国务院及部委新政、重大科技突破、重要法律法规、民生数据及重要外交动态。
+   - **二、江苏公考与事业编专项热点（4-6 条，苏考/江苏公基重点）**：精选江苏省委省政府重点部署与人事、长三角一体化、江苏新质生产力/经济大省挑大梁、江苏民生政策及江苏公务员/事业编招考最新动态。
    - **三、今日考点速记 & 申论素材**
-     - 【行测常识/公基速记】：提炼 2-3 个今日可直接背诵的精准考点（会议名、首创成果、关键数据、新规要点）
+     - 【行测常识/公基速记】：提炼 3 个今日可直接背诵的精准考点（会议名、首创成果、关键数据、新规要点）
      - 【申论金句/角度】：提炼 1 条可直接用于申论写作的规范表述，并注明适用主题（如高质量发展、基层治理、科技创新、民生保障等）"""
 
     create_kwargs = {
         "model": os.environ.get("LLM_MODEL") or "gpt-4o-mini",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.3,
-        "max_tokens": 1800,
+        "max_tokens": 2400,
     }
     # DeepSeek 关闭思考模式以大幅节省输出 Token
     if "deepseek.com" in base_url:
