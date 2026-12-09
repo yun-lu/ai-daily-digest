@@ -7,6 +7,7 @@ from openai import OpenAI
 
 from email_utils import (
     build_weekly_charts_html,
+    build_weekly_poster_html,
     call_llm_with_thinking,
     get_beijing_now,
     load_weekly_archives,
@@ -16,9 +17,13 @@ from email_utils import (
 CATEGORY_CONFIGS = {
     "ai": {
         "name": "AI 行业与开发者每周总结",
+        "badge": "AI周刊",
         "sender_name": "AI 情报周报",
         "receiver_env": "EMAIL_RECEIVER",
         "accent_color": "#2563eb",
+        "cover_gradient": "linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)",
+        "pill_bg": "#38bdf8",
+        "pill_color": "#0f172a",
         "emoji": "🤖",
         "role": "资深全球 AI 行业与开发者情报主编",
         "focus": (
@@ -29,9 +34,13 @@ CATEGORY_CONFIGS = {
     },
     "gongkao": {
         "name": "公考与江苏事业编每周时政总结",
+        "badge": "公考周刊",
         "sender_name": "公考时政周报",
         "receiver_env": "GONGKAO_EMAIL_RECEIVERS",
         "accent_color": "#b91c1c",
+        "cover_gradient": "linear-gradient(135deg, #450a0a 0%, #991b1b 100%)",
+        "pill_bg": "#fde047",
+        "pill_color": "#450a0a",
         "emoji": "🏛️",
         "role": "资深国考与江苏公考/事业编时政教研专家",
         "focus": (
@@ -42,9 +51,13 @@ CATEGORY_CONFIGS = {
     },
     "dingyuxi": {
         "name": "丁禹兮每周追星总结",
+        "badge": "追星周刊",
         "sender_name": "丁禹兮周报站",
         "receiver_env": "DINGYUXI_EMAIL_RECEIVER",
         "accent_color": "#7c3aed",
+        "cover_gradient": "linear-gradient(135deg, #2e1065 0%, #6d28d9 100%)",
+        "pill_bg": "#f5d0fe",
+        "pill_color": "#2e1065",
         "emoji": "✨",
         "role": "贴心的丁禹兮追星情报周报编辑",
         "focus": (
@@ -151,17 +164,29 @@ def run_weekly():
             print(f"[{cat}] 过去 7 天暂无已归档日报，跳过本周总结。")
             continue
 
-        print(f"[{cat}] 读取到 {len(records)} 天归档，开始生成可视化周报...")
+        print(f"[{cat}] 读取到 {len(records)} 天归档，开始生成可视化周刊...")
         daily_counts, section_counts = analyze_archive_stats(records)
         charts_html = build_weekly_charts_html(
             daily_counts, section_counts, accent_color=cfg["accent_color"]
         )
         summary_md = summarize_week(cat, cfg, records)
+        weekly_poster_html = build_weekly_poster_html(
+            summary_md,
+            badge_text=cfg["badge"],
+            poster_title=cfg["name"],
+            date_range=f"{records[0][0][5:]} ~ {records[-1][0][5:]}",
+            daily_counts=daily_counts,
+            section_counts=section_counts,
+            accent_color=cfg["accent_color"],
+            cover_gradient=cfg["cover_gradient"],
+            pill_bg=cfg["pill_bg"],
+            pill_color=cfg["pill_color"],
+        )
 
-        subject = f"【每周总结】{cfg['name']} ({week_start} ~ {week_end})"
+        subject = f"【每周周刊】{cfg['name']} ({week_start} ~ {week_end})"
         subtitle = (
             f"统计周期：{records[0][0]} 至 {records[-1][0]} · "
-            f"涵盖 {len(records)} 期已发日报 · 含数据图表与速查索引"
+            f"涵盖 {len(records)} 期已发日报 · 含数据图表、TOP 重点榜与速查索引"
         )
 
         send_html_email(
@@ -174,8 +199,9 @@ def run_weekly():
             subtitle=subtitle,
             extra_top_html=charts_html,
             enable_poster=True,
-            poster_badge="每周总结",
-            poster_title=cfg["name"],
+            poster_html_override=weekly_poster_html,
+            header_bg=cfg["cover_gradient"],
+            poster_caption="👆 长按或右键可保存「本周复盘周刊」高清长图 · 下方含完整速查索引表与原始出处链接",
         )
 
 

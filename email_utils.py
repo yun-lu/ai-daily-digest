@@ -376,6 +376,302 @@ def build_poster_html(
 </html>"""
 
 
+def build_weekly_poster_html(
+    md_text,
+    badge_text="AI周刊",
+    poster_title="AI 行业每周复盘",
+    date_range="",
+    daily_counts=None,
+    section_counts=None,
+    accent_color="#2563eb",
+    cover_gradient="linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)",
+    pill_bg="#38bdf8",
+    pill_color="#0f172a",
+    date_obj=None,
+):
+    """构建专属「深邃杂志周刊风」2x 高清长图（与每日晨报同家族但视觉更有重量感：深色封面 + KPI + 迷你图表 + TOP 1/2/3 重点榜）。"""
+    now = date_obj or get_beijing_now()
+    week_num = now.isocalendar()[1]
+    period_label = date_range or f"{now.strftime('%Y')}年第{week_num}周"
+
+    headline, sections, _ = parse_digest_structure(md_text)
+    daily_counts = daily_counts or []
+    section_counts = section_counts or {}
+
+    total_days = len(daily_counts)
+    total_items = sum(c for _, c in daily_counts)
+    top_sec = (
+        max(section_counts.items(), key=lambda kv: kv[1])[0]
+        if section_counts
+        else "综合热点"
+    )
+    if len(top_sec) > 8:
+        top_sec = top_sec[:8] + "…"
+
+    # 迷你每日趋势柱状图（竖柱，杂志感强）
+    max_day = max((c for _, c in daily_counts), default=1) or 1
+    mini_cols = []
+    for d_str, cnt in daily_counts[-7:]:
+        h_px = max(10, int(round(cnt / max_day * 48))) if cnt > 0 else 6
+        mini_cols.append(
+            f'<div class="bar-col">'
+            f'<div class="bar-val">{cnt}</div>'
+            f'<div class="bar-track"><div class="bar-fill" style="height:{h_px}px;"></div></div>'
+            f'<div class="bar-lbl">{d_str[5:]}</div>'
+            f"</div>"
+        )
+    chart_block = (
+        f'<div class="chart-card">'
+        f'<div class="card-kicker">📊 本周资讯热度曲线（日均收录条数）</div>'
+        f'<div class="bar-chart">{"".join(mini_cols)}</div>'
+        f"</div>"
+        if mini_cols
+        else ""
+    )
+
+    # 提取 TOP 榜与洞察板块（跳过宽表格，保留最抓眼球的重点事件与核心结论）
+    sec_cards = []
+    for sec_idx, sec in enumerate(sections):
+        is_top_sec = sec_idx == 0 or "TOP" in sec["title"].upper() or "核心事件" in sec["title"]
+        rows = []
+        for idx_in_sec, (num, item_text) in enumerate(sec["items"][:8], 1):
+            escaped = html.escape(item_text)
+            escaped = re.sub(
+                r"^(【[^】]+】\s*[:：]?)",
+                r'<strong style="color:#0f172a;font-weight:700;">\1</strong>',
+                escaped,
+            )
+            if is_top_sec and idx_in_sec <= 3:
+                medal_colors = {1: "#f59e0b", 2: "#64748b", 3: "#b45309"}
+                badge = (
+                    f'<span class="top-medal" style="background:{medal_colors[idx_in_sec]};">'
+                    f"TOP {idx_in_sec}</span>"
+                )
+            else:
+                badge = f'<span class="wk-num">{num}</span>'
+            rows.append(
+                f'<div class="wk-row">{badge}<span class="wk-text">{escaped}</span></div>'
+            )
+
+        icon = "🏆" if is_top_sec else "💡"
+        sec_cards.append(
+            f'<div class="wk-card">'
+            f'<div class="wk-card-title">{icon} {html.escape(sec["title"])}</div>'
+            f'{"".join(rows)}'
+            f"</div>"
+        )
+
+    if not sec_cards and not chart_block:
+        return None
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    width: 600px;
+    background: #ffffff;
+    font-family: "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .poster-root {{
+    width: 600px;
+    background: #f1f5f9;
+    overflow: hidden;
+  }}
+  .mag-cover {{
+    background: {cover_gradient};
+    color: #ffffff;
+    padding: 28px 28px 24px 28px;
+  }}
+  .mag-top {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+  }}
+  .mag-pill {{
+    display: inline-block;
+    background: {pill_bg};
+    color: {pill_color};
+    font-size: 13px;
+    font-weight: 900;
+    padding: 4px 12px;
+    border-radius: 20px;
+    letter-spacing: 0.8px;
+  }}
+  .mag-period {{
+    font-size: 13px;
+    font-weight: 600;
+    opacity: 0.88;
+  }}
+  .mag-title {{
+    font-size: 26px;
+    font-weight: 900;
+    line-height: 1.3;
+    margin-bottom: 10px;
+  }}
+  .mag-headline {{
+    font-size: 14px;
+    line-height: 1.6;
+    color: rgba(255,255,255,0.9);
+    padding: 10px 14px;
+    background: rgba(255,255,255,0.1);
+    border-left: 3px solid {pill_bg};
+    border-radius: 0 8px 8px 0;
+    margin-bottom: 18px;
+  }}
+  .kpi-grid {{
+    display: flex;
+    gap: 10px;
+  }}
+  .kpi-box {{
+    flex: 1;
+    background: rgba(255,255,255,0.12);
+    border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 10px;
+    padding: 10px 8px;
+    text-align: center;
+  }}
+  .kpi-num {{
+    font-size: 18px;
+    font-weight: 900;
+    color: #ffffff;
+  }}
+  .kpi-lbl {{
+    font-size: 11px;
+    color: rgba(255,255,255,0.78);
+    margin-top: 2px;
+  }}
+  .mag-body {{
+    padding: 20px 22px 22px 22px;
+  }}
+  .chart-card, .wk-card {{
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  }}
+  .card-kicker, .wk-card-title {{
+    font-size: 15px;
+    font-weight: 800;
+    color: #0f172a;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #f1f5f9;
+  }}
+  .bar-chart {{
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 4px;
+  }}
+  .bar-col {{
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }}
+  .bar-val {{
+    font-size: 11px;
+    font-weight: 700;
+    color: {accent_color};
+    margin-bottom: 4px;
+  }}
+  .bar-track {{
+    width: 24px;
+    height: 52px;
+    background: #f1f5f9;
+    border-radius: 6px;
+    display: flex;
+    align-items: flex-end;
+    overflow: hidden;
+  }}
+  .bar-fill {{
+    width: 100%;
+    background: {accent_color};
+    border-radius: 6px;
+  }}
+  .bar-lbl {{
+    font-size: 11px;
+    color: #64748b;
+    margin-top: 5px;
+  }}
+  .wk-row {{
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 9px;
+    line-height: 1.55;
+  }}
+  .wk-row:last-child {{
+    margin-bottom: 0;
+  }}
+  .top-medal {{
+    display: inline-block;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 900;
+    padding: 2px 6px;
+    border-radius: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }}
+  .wk-num {{
+    font-size: 13px;
+    font-weight: 800;
+    color: {accent_color};
+    min-width: 22px;
+    flex-shrink: 0;
+  }}
+  .wk-text {{
+    font-size: 13.5px;
+    color: #1e293b;
+  }}
+  .mag-footer {{
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: #64748b;
+    padding-top: 4px;
+  }}
+</style>
+</head>
+<body>
+  <div class="poster-root" id="poster">
+    <div class="mag-cover">
+      <div class="mag-top">
+        <span class="mag-pill">WEEKLY · {html.escape(badge_text)}</span>
+        <span class="mag-period">第 {week_num} 周 · {html.escape(period_label)}</span>
+      </div>
+      <div class="mag-title">{html.escape(poster_title)}</div>
+      {f'<div class="mag-headline">{html.escape(headline)}</div>' if headline else ''}
+      <div class="kpi-grid">
+        <div class="kpi-box"><div class="kpi-num">{total_days} 天</div><div class="kpi-lbl">本周归档</div></div>
+        <div class="kpi-box"><div class="kpi-num">{total_items} 条</div><div class="kpi-lbl">累计精选</div></div>
+        <div class="kpi-box"><div class="kpi-num" style="font-size:14px;padding-top:3px;">{html.escape(top_sec)}</div><div class="kpi-lbl">最热焦点</div></div>
+      </div>
+    </div>
+    <div class="mag-body">
+      {chart_block}
+      {"".join(sec_cards)}
+      <div class="mag-footer">
+        <span>下滑邮件查看完整速查索引表与原始链接</span>
+        <span>智能情报周刊</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
 def render_poster_png(poster_html):
     """使用免费开源 Playwright Chromium 将目录卡片渲染为 2x 高清 PNG 字节流；未安装时优雅跳过。"""
     if not poster_html:
@@ -523,6 +819,8 @@ def render_markdown_to_html(
     header_emoji="📰",
     extra_top_html="",
     has_poster=False,
+    header_bg=None,
+    poster_caption=None,
 ):
     """将 Markdown 转为小黑盒风卡片式 HTML（全局 01/02/03 编号与目录长图一一对应，便于核查）。"""
     lines = md_text.splitlines()
@@ -650,13 +948,17 @@ def render_markdown_to_html(
         )
         i += 1
 
+    caption_text = (
+        poster_caption
+        or "👆 长按或右键可保存「今日目录」长图 · 下方详情与上方 01/02/03 编号一一对应，附原文域名便于核查"
+    )
     poster_block = (
         '<div style="margin:0 0 20px 0;text-align:center;">'
-        '<img src="cid:daily_poster" alt="今日目录长图" '
+        '<img src="cid:daily_poster" alt="信息汇总长图" '
         'style="width:100%;max-width:600px;height:auto;border-radius:12px;'
         'border:1px solid #e2e8f0;display:block;margin:0 auto;">'
         '<div style="margin-top:6px;font-size:12px;color:#64748b;">'
-        '👆 长按或右键可保存「今日目录」长图 · 下方详情与上方 01/02/03 编号一一对应，附原文域名便于核查'
+        f"{html.escape(caption_text)}"
         "</div></div>"
         if has_poster
         else ""
@@ -665,6 +967,7 @@ def render_markdown_to_html(
     body_html = "\n".join(blocks)
     safe_title = html.escape(title)
     safe_subtitle = html.escape(subtitle)
+    header_style = f"background:{header_bg};" if header_bg else f"background-color:{accent_color};"
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -675,7 +978,7 @@ def render_markdown_to_html(
       <td align="center">
         <table width="100%" cellpadding="0" cellspacing="0" style="max-width:720px;background-color:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #dbeafe;">
           <tr>
-            <td style="background-color:{accent_color};padding:22px 26px;color:#ffffff;">
+            <td style="{header_style}padding:22px 26px;color:#ffffff;">
               <div style="font-size:21px;font-weight:800;line-height:1.35;">{header_emoji} {safe_title}</div>
               {f'<div style="margin-top:6px;font-size:13px;opacity:0.92;">{safe_subtitle}</div>' if safe_subtitle else ''}
             </td>
@@ -713,8 +1016,11 @@ def send_html_email(
     poster_badge="每日早报",
     poster_title="每日情报",
     poster_bg_gradient="linear-gradient(180deg, #dcf2f8 0%, #eef7fb 50%, #f4f9fc 100%)",
+    poster_html_override=None,
+    header_bg=None,
+    poster_caption=None,
 ):
-    """独立逐个发送「方案A+B」邮件：内嵌 2x 高清今日目录长图 + 编号对齐的可核查 HTML 详情卡片。"""
+    """独立逐个发送「方案A+B」邮件：内嵌 2x 高清长图 + 编号对齐的可核查 HTML 详情卡片。"""
     if not md_content or not md_content.strip():
         raise ValueError("邮件正文为空，拒绝发送")
 
@@ -731,7 +1037,7 @@ def send_html_email(
 
     poster_png = None
     if enable_poster:
-        poster_html = build_poster_html(
+        poster_html = poster_html_override or build_poster_html(
             md_content,
             badge_text=poster_badge,
             poster_title=poster_title,
@@ -748,6 +1054,8 @@ def send_html_email(
         header_emoji=header_emoji,
         extra_top_html=extra_top_html,
         has_poster=bool(poster_png),
+        header_bg=header_bg,
+        poster_caption=poster_caption,
     )
 
     date_tag = get_beijing_now().strftime("%Y-%m-%d")
