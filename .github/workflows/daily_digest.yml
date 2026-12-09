@@ -1,10 +1,7 @@
 name: Daily AI BBS Digest
 
 on:
-  schedule:
-    # UTC 22:43 = 北京时间 06:43，避开整点/半点与 UTC 零点拥堵，确保 08:00 前送达且处于 DeepSeek 谷时半价时段
-    - cron: '43 22 * * *'
-  # 支持在 GitHub Actions 页面手动点击立即测试运行
+  # 由 cron-job.org 每天北京时间 07:00 通过 GitHub API 精准触发（亦支持手动运行）
   workflow_dispatch:
 
 jobs:
