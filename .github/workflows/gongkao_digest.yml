@@ -1,0 +1,35 @@
+name: Daily Gongkao & Jiangsu Politics Digest
+
+on:
+  schedule:
+    # UTC 22:51 = 北京时间 06:51，与 AI 日报错开运行，避开整点拥堵，确保 08:00 前送达且享受 DeepSeek 谷时半价
+    - cron: '51 22 * * *'
+  # 支持在 GitHub Actions 页面手动点击立即测试运行
+  workflow_dispatch:
+
+jobs:
+  run-gongkao-digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run gongkao digest and send email
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_RECEIVER: ${{ secrets.EMAIL_RECEIVER }}
+        run: python gongkao_digest.py
