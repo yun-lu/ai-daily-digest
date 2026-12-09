@@ -227,7 +227,9 @@ def send_email(content):
     sender = os.environ["EMAIL_SENDER"]
     password = os.environ["EMAIL_PASSWORD"]
     raw_receivers = os.environ["GONGKAO_EMAIL_RECEIVERS"]
-    receivers = [r.strip() for r in re.split(r"[,，;\n]+", raw_receivers) if r.strip()]
+    receivers = [
+        r.strip() for r in re.split(r"[,，;；、\s]+", raw_receivers) if r.strip()
+    ]
     if not receivers:
         raise ValueError("GONGKAO_EMAIL_RECEIVERS 未配置有效的收件邮箱")
 
