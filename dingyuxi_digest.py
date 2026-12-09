@@ -4,6 +4,8 @@ import json
 import os
 import re
 import smtplib
+import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.header import Header
@@ -13,26 +15,34 @@ from email.utils import formataddr
 import feedparser
 from openai import OpenAI
 
-# 1. 丁禹兮专属新闻订阅源（严格关注近 24 小时最新动态）
-RSS_FEEDS = {
-    "全网最新动态": (
+# 1. 第一/二优先级：中国国内主流媒体信源（新浪/网易/搜狐/腾讯/澎湃/中华网/北青网/微博/人民网）
+DOMESTIC_SITES = (
+    "site:sina.com.cn OR site:163.com OR site:sohu.com OR site:qq.com "
+    "OR site:thepaper.cn OR site:china.com OR site:ynet.com OR site:weibo.com"
+)
+DOMESTIC_FEEDS = {
+    "国内主流娱乐媒体(新浪/网易/搜狐/腾讯)": (
         "https://news.google.com/rss/search?"
-        "q=%E4%B8%81%E7%A6%B9%E5%85%AE+when:1d"
+        f"q={urllib.parse.quote(f'丁禹兮 ({DOMESTIC_SITES}) when:1d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
-    "影视/综艺/代言/官宣": (
+    "国内影视/综艺/代言/工作室": (
         "https://news.google.com/rss/search?"
-        "q=%E4%B8%81%E7%A6%B9%E5%85%AE+(%E6%96%B0%E5%89%A7+OR+%E7%BB%BC%E8%89%BA+OR+%E4%BB%A3%E8%A8%80+OR+%E6%B4%BB%E5%8A%A8+OR+%E5%B7%A5%E4%BD%9C%E5%AE%A4+OR+%E5%AE%98%E5%AE%A3)+when:2d"
+        f"q={urllib.parse.quote(f'丁禹兮 (新剧 OR 综艺 OR 代言 OR 活动 OR 工作室 OR 官宣 OR 路透 OR 直播) ({DOMESTIC_SITES}) when:2d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
-    "微博/热搜/路透/直播": (
+    "人民网娱乐": "http://www.people.com.cn/rss/ent.xml",
+}
+
+# 2. 第三优先级（兜底补充）：仅在国内信源条数不足 8 条时才启用全网补充
+SUPPLEMENT_FEEDS = {
+    "全网补充动态": (
         "https://news.google.com/rss/search?"
-        "q=%E4%B8%81%E7%A6%B9%E5%85%AE+(%E5%BE%AE%E5%8D%9A+OR+%E7%83%AD%E6%90%9C+OR+%E8%B7%AF%E9%80%8F+OR+%E7%9B%B4%E6%92%AD)+when:2d"
+        f"q={urllib.parse.quote('丁禹兮 when:1d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
 }
 
-TARGET_KEYWORDS = ("丁禹兮", "小丁", "海棠")
 USER_AGENT = "Mozilla/5.0 (compatible; DingYuxiDailyDigest/1.0)"
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 WHITESPACE_RE = re.compile(r"\s+")
@@ -53,65 +63,51 @@ def fetch_json(url, timeout=8):
 
 
 def fetch_hot_boards():
-    """检索微博、抖音、头条实时热榜中与丁禹兮相关的话题（本地粗筛，0 浪费 Token）"""
+    """优先检索国内四大实时热榜（微博/抖音/头条/百度）中与丁禹兮相关的话题"""
     boards = [
-        ("微博热搜", "https://60s.viki.moe/v2/weibo", "data"),
-        ("抖音热榜", "https://60s.viki.moe/v2/douyin", "data"),
-        ("头条热榜", "https://60s.viki.moe/v2/toutiao", "data"),
+        ("微博热搜", "https://60s.viki.moe/v2/weibo", "https://uapis.cn/api/v1/misc/hotboard?type=weibo"),
+        ("抖音热榜", "https://60s.viki.moe/v2/douyin", "https://uapis.cn/api/v1/misc/hotboard?type=douyin"),
+        ("头条热榜", "https://60s.viki.moe/v2/toutiao", "https://uapis.cn/api/v1/misc/hotboard?type=toutiao"),
+        ("百度热搜", None, "https://uapis.cn/api/v1/misc/hotboard?type=baidu"),
     ]
     matched = []
-    weibo_ok = False
 
-    for board_name, url, key in boards:
-        try:
-            data = fetch_json(url)
-            items = data.get(key, [])
-            if board_name == "微博热搜":
-                weibo_ok = True
-            for idx, item in enumerate(items, 1):
-                title = item.get("title", "").strip()
-                link = item.get("link") or item.get("url") or ""
-                if title and "丁禹兮" in title:
-                    matched.append(f"- [{board_name}#{idx}] {title} | {link}")
-        except Exception as e:
-            print(f"抓取 {board_name} 失败: {e}")
+    for board_name, primary_url, backup_url in boards:
+        items = []
+        if primary_url:
+            try:
+                data = fetch_json(primary_url)
+                items = data.get("data", [])
+                time.sleep(0.8)  # 避免短时间并发触发 60s API 429 限流
+            except Exception as e:
+                print(f"抓取 {board_name}(主源) 失败: {e}")
 
-    # 微博主源失败时自动切换备用源
-    if not weibo_ok:
-        try:
-            data = fetch_json("https://uapis.cn/api/v1/misc/hotboard?type=weibo")
-            for item in data.get("list", []):
-                title = item.get("title", "").strip()
-                idx = item.get("index", "")
-                link = item.get("url", "")
-                if title and "丁禹兮" in title:
-                    matched.append(f"- [微博热搜#{idx}] {title} | {link}")
-        except Exception as e:
-            print(f"抓取微博热搜(备用源)失败: {e}")
+        if not items and backup_url:
+            try:
+                data = fetch_json(backup_url)
+                items = data.get("list", [])
+            except Exception as e:
+                print(f"抓取 {board_name}(备用源) 失败: {e}")
+
+        for idx, item in enumerate(items, 1):
+            title = item.get("title", "").strip()
+            link = item.get("link") or item.get("url") or ""
+            if title and "丁禹兮" in title:
+                matched.append(f"- [{board_name}#{idx}] {title} | {link}")
 
     return matched
 
 
-def fetch_recent_updates(hours=24, max_per_feed=15, max_total_posts=40):
-    """严格抓取过去 24 小时内的丁禹兮相关新闻与实时热榜"""
-    cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
-    beijing_tz = timezone(timedelta(hours=8))
-    collected = []
-    seen_titles = set()
-
-    # 1. 实时热榜优先放最前面
-    hot_items = fetch_hot_boards()
-    collected.extend(hot_items)
-
-    # 2. 过去 24 小时全网新闻 RSS
-    for source_name, url in RSS_FEEDS.items():
-        if len(collected) >= max_total_posts:
+def _collect_from_feeds(feeds, cutoff_time, beijing_tz, seen_titles, max_per_feed, remaining):
+    results = []
+    for source_name, url in feeds.items():
+        if len(results) >= remaining:
             break
         try:
             feed = feedparser.parse(url, agent=USER_AGENT)
             count = 0
             for entry in feed.entries:
-                if count >= max_per_feed or len(collected) >= max_total_posts:
+                if count >= max_per_feed or len(results) >= remaining:
                     break
 
                 published_parsed = entry.get("published_parsed")
@@ -136,15 +132,55 @@ def fetch_recent_updates(hours=24, max_per_feed=15, max_total_posts=40):
                 pub_bj = pub_dt.astimezone(beijing_tz).strftime("%m-%d %H:%M")
                 link = entry.get("link", "")
                 summary = clean_summary(entry.get("summary", ""), max_len=100)
-                collected.append(
+                results.append(
                     f"- [{source_name}|{pub_bj}] {title} | {link}"
                     + (f" | {summary}" if summary else "")
                 )
                 count += 1
         except Exception as e:
             print(f"抓取失败 {source_name}: {e}")
+    return results
 
-    print(f"共抓取丁禹兮 24 小时内动态 {len(collected)} 条（含实时热榜 {len(hot_items)} 条）")
+
+def fetch_recent_updates(hours=24, max_per_feed=15, max_total_posts=35):
+    """以中国国内信源为主抓取过去 24 小时丁禹兮动态，仅在国内信源不足时才用外网补充"""
+    cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
+    beijing_tz = timezone(timedelta(hours=8))
+    collected = []
+    seen_titles = set()
+
+    # 1. 国内四大实时热榜（微博/抖音/头条/百度）
+    hot_items = fetch_hot_boards()
+    collected.extend(hot_items)
+
+    # 2. 国内主流娱乐媒体 + 官媒
+    domestic_items = _collect_from_feeds(
+        DOMESTIC_FEEDS,
+        cutoff_time,
+        beijing_tz,
+        seen_titles,
+        max_per_feed=max_per_feed,
+        remaining=max_total_posts - len(collected),
+    )
+    collected.extend(domestic_items)
+
+    # 3. 仅当国内信源总数不足 8 条时，才启用全网/外网补充
+    supplement_items = []
+    if len(collected) < 8:
+        supplement_items = _collect_from_feeds(
+            SUPPLEMENT_FEEDS,
+            cutoff_time,
+            beijing_tz,
+            seen_titles,
+            max_per_feed=10,
+            remaining=max_total_posts - len(collected),
+        )
+        collected.extend(supplement_items)
+
+    print(
+        f"共抓取丁禹兮 24 小时内动态 {len(collected)} 条"
+        f"（国内热榜 {len(hot_items)} 条，国内媒体 {len(domestic_items)} 条，补充源 {len(supplement_items)} 条）"
+    )
     return "\n".join(collected)
 
 
