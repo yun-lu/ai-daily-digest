@@ -316,12 +316,13 @@ def summarize_with_ai(raw_news):
         "temperature": 0.3,
         "max_tokens": 4000,
     }
-    # DeepSeek 关闭思考模式以大幅节省输出 Token
+    # DeepSeek 开启思考模式，并调大 max_tokens（思考过程与正文共享输出预算，避免正文截断）
     if "deepseek.com" in base_url:
-        create_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        create_kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
+        create_kwargs["max_tokens"] = 12000
 
     response = client.chat.completions.create(**create_kwargs)
-    return response.choices[0].message.content
+    return (response.choices[0].message.content or "").strip()
 
 
 def send_email(content):
