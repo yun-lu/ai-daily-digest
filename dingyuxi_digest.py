@@ -239,6 +239,10 @@ def send_email(content):
         accent_color="#7c3aed",
         header_emoji="✨",
         subtitle=f"{beijing_date} · 北京时间 {beijing_now.strftime('%H:%M')} 推送 · 实时追星速递",
+        enable_poster=True,
+        poster_badge="追星早报",
+        poster_title="丁禹兮日报",
+        poster_bg_gradient="linear-gradient(180deg, #ede9fe 0%, #f5f3ff 50%, #faf9ff 100%)",
     )
     save_daily_archive("dingyuxi", content, date_str=beijing_date)
 

@@ -335,6 +335,10 @@ def send_email(content):
         accent_color="#b91c1c",
         header_emoji="🏛️",
         subtitle=f"{beijing_date} · 北京时间 {beijing_now.strftime('%H:%M')} 推送 · 国考 / 苏考 / 江苏事业编时政精选",
+        enable_poster=True,
+        poster_badge="公考早报",
+        poster_title="公考时政日报",
+        poster_bg_gradient="linear-gradient(180deg, #fde8e8 0%, #fdf4f2 50%, #fffaf9 100%)",
     )
     save_daily_archive("gongkao", content, date_str=beijing_date)
 

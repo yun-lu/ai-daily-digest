@@ -199,6 +199,10 @@ def send_email(content):
         accent_color="#2563eb",
         header_emoji="🤖",
         subtitle=f"{beijing_date} · 北京时间 {beijing_now.strftime('%H:%M')} 推送 · 覆盖全球与中国 AI 核心动态",
+        enable_poster=True,
+        poster_badge="AI早报",
+        poster_title="AI日报",
+        poster_bg_gradient="linear-gradient(180deg, #dcf2f8 0%, #eef7fb 50%, #f4f9fc 100%)",
     )
     save_daily_archive("ai", content, date_str=beijing_date)
 

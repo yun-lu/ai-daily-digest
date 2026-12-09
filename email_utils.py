@@ -2,8 +2,10 @@ import html
 import os
 import re
 import smtplib
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from email.header import Header
+from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
@@ -11,6 +13,7 @@ from pathlib import Path
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 ARCHIVE_ROOT = Path(__file__).resolve().parent / "archive"
+WEEKDAYS_CN = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 
 
 def get_beijing_now():
@@ -47,7 +50,6 @@ def call_llm_with_thinking(
         f"reasoning_chars={len(reasoning)}, content_chars={len(content)}"
     )
 
-    # 兜底：若思考模式把预算耗尽导致 content 为空，自动关闭思考重试一次，绝不发空白邮件
     if not content and is_deepseek:
         print("警告：思考模式返回正文为空，自动切换非思考模式重试...")
         retry_kwargs = {
@@ -67,9 +69,323 @@ def call_llm_with_thinking(
     return content
 
 
+def _extract_domain(url):
+    """提取干净的来源域名用于信息核查展示。"""
+    try:
+        host = urllib.parse.urlparse(url).netloc.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        return host
+    except Exception:
+        return ""
+
+
+def _strip_md_for_toc(text):
+    """清洗单条列表文本，提炼出适合目录长图展示的精炼标题。"""
+    t = re.sub(r"\[([^\]]+)\]\(https?://[^\s)]+\)", "", text)
+    t = re.sub(r"(?:链接|原文|Link)[:：]\s*https?://\S+", "", t)
+    t = re.sub(r"https?://\S+", "", t)
+    t = re.sub(r"^\[\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\]\s*", "", t)
+    t = re.sub(r"^\[[^\]]+\]\s*", "", t)
+    t = t.replace("**", "").replace("`", "").strip(" ：:;；。-—")
+
+    # 优先取冒号前的核心标题；若过短则取第一句
+    m = re.match(r"^([^：:。！？!?]{6,42})[：:]", t)
+    if m:
+        return m.group(1).strip()
+    first_sentence = re.split(r"[。！？!?]", t)[0].strip()
+    if len(first_sentence) > 38:
+        return first_sentence[:37].rstrip("，、；：") + "…"
+    return first_sentence or t[:36]
+
+
+def parse_digest_structure(md_text):
+    """解析 Markdown 中的速读提示与分板块条目（全局 01/02/03 编号），用于目录长图与正文对齐。"""
+    headline = ""
+    sections = []
+    current_sec = None
+    global_idx = 0
+
+    lines = md_text.splitlines()
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if not s:
+            i += 1
+            continue
+
+        if s.startswith(">") and not headline:
+            q = re.sub(r"^>+\s*", "", s)
+            q = re.sub(r"^(?:本周)?速读提示[:：]\s*", "", q).replace("**", "").strip()
+            if q:
+                # 取第一句作为封面主标题
+                first = re.split(r"[。！？!?；;]", q)[0].strip()
+                headline = first[:36] + ("…" if len(first) > 36 else "")
+            i += 1
+            continue
+
+        h_match = re.match(r"^#{1,2}\s+(.+)$", s)
+        cn_match = re.match(r"^([一二三四五六七八九十]+、.+)$", s)
+        if h_match or cn_match:
+            raw_title = (h_match.group(1) if h_match else cn_match.group(1)).strip()
+            clean_title = re.sub(r"^[一二三四五六七八九十]+、\s*", "", raw_title)
+            clean_title = re.sub(r"^[🏆📂📈📝🗓️🤖🏛️✨🔥📌]+\s*", "", clean_title)
+            clean_title = re.sub(r"[（(].*?[）)]", "", clean_title).strip()
+            current_sec = {"title": clean_title or raw_title, "items": []}
+            sections.append(current_sec)
+            i += 1
+            continue
+
+        ol_match = re.match(r"^\d+[.、]\s+(.+)$", s)
+        ul_match = re.match(r"^[-*•]\s+(.+)$", s)
+        if ol_match or ul_match:
+            body = ol_match.group(1) if ol_match else ul_match.group(1)
+            i += 1
+            while i < len(lines):
+                nxt = lines[i]
+                nxt_s = nxt.strip()
+                if (
+                    nxt_s
+                    and (nxt.startswith("  ") or nxt_s.startswith("http") or nxt_s.startswith("链接"))
+                    and not re.match(r"^(\d+[.、]|[-*•#>|])", nxt_s)
+                ):
+                    body += " " + nxt_s
+                    i += 1
+                else:
+                    break
+            if current_sec is None:
+                current_sec = {"title": "今日重点", "items": []}
+                sections.append(current_sec)
+            global_idx += 1
+            current_sec["items"].append((f"{global_idx:02d}", _strip_md_for_toc(body)))
+            continue
+
+        i += 1
+
+    non_empty_sections = [sec for sec in sections if sec["items"]]
+    if not headline and non_empty_sections:
+        headline = non_empty_sections[0]["items"][0][1]
+    return headline, non_empty_sections, global_idx
+
+
+def build_poster_html(
+    md_text,
+    badge_text="AI早报",
+    poster_title="AI日报",
+    accent_color="#2563eb",
+    bg_gradient="linear-gradient(180deg, #dcf2f8 0%, #eef7fb 50%, #f4f9fc 100%)",
+    date_obj=None,
+):
+    """构建小黑盒风「报纸封面头图 + 淡青色圆角今日目录卡片」HTML，用于 Playwright 2x 高清截图。"""
+    now = date_obj or get_beijing_now()
+    weekday = WEEKDAYS_CN[now.weekday()]
+    date_banner = f"{now.strftime('%y')}年{now.month}月{now.day}日 {weekday} {poster_title}"
+    short_date = f"{now.month}月{now.day}日"
+
+    headline, sections, total_items = parse_digest_structure(md_text)
+    if not sections:
+        return None
+
+    cards_html = []
+    for sec in sections:
+        rows = []
+        for num, short_title in sec["items"]:
+            rows.append(
+                f'<div class="toc-row">'
+                f'<span class="toc-num">{num}</span>'
+                f'<span class="toc-text">{html.escape(short_title)}</span>'
+                f"</div>"
+            )
+        cards_html.append(
+            f'<div class="sec-card">'
+            f'<div class="sec-title">{html.escape(sec["title"])}</div>'
+            f'{"".join(rows)}'
+            f"</div>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    width: 600px;
+    background: #ffffff;
+    font-family: "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .poster-root {{
+    width: 600px;
+    overflow: hidden;
+    background: {bg_gradient};
+  }}
+  .cover {{
+    padding: 26px 28px 24px 28px;
+    background:
+      radial-gradient(circle at 92% 18%, rgba(0,0,0,0.03) 0%, transparent 45%),
+      linear-gradient(135deg, #f7f4ee 0%, #efeae0 100%);
+    border-bottom: 2px solid rgba(15, 23, 42, 0.08);
+  }}
+  .cover-top {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+  }}
+  .cover-badge {{
+    display: inline-block;
+    background: {accent_color};
+    color: #ffffff;
+    font-size: 20px;
+    font-weight: 800;
+    padding: 5px 16px;
+    border-radius: 6px;
+    letter-spacing: 1px;
+    box-shadow: 0 3px 8px rgba(0,0,0,0.12);
+  }}
+  .cover-date {{
+    font-size: 20px;
+    font-weight: 800;
+    color: #1e293b;
+  }}
+  .cover-headline {{
+    font-size: 26px;
+    font-weight: 900;
+    line-height: 1.38;
+    color: #0f172a;
+    letter-spacing: 0.3px;
+  }}
+  .toc-wrap {{
+    padding: 22px 24px 24px 24px;
+  }}
+  .toc-kicker {{
+    font-size: 13px;
+    font-weight: 700;
+    color: {accent_color};
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }}
+  .toc-dot {{
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: {accent_color};
+  }}
+  .toc-main-title {{
+    font-size: 26px;
+    font-weight: 900;
+    color: #0f172a;
+    line-height: 1.25;
+  }}
+  .toc-meta {{
+    font-size: 13px;
+    font-weight: 600;
+    color: #475569;
+    margin: 6px 0 18px 0;
+  }}
+  .sec-card {{
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  }}
+  .sec-title {{
+    font-size: 17px;
+    font-weight: 800;
+    color: {accent_color};
+    margin-bottom: 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #f1f5f9;
+  }}
+  .toc-row {{
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 8px;
+    line-height: 1.5;
+  }}
+  .toc-row:last-child {{
+    margin-bottom: 0;
+  }}
+  .toc-num {{
+    font-size: 14px;
+    font-weight: 800;
+    color: {accent_color};
+    min-width: 22px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .toc-text {{
+    font-size: 14px;
+    font-weight: 500;
+    color: #1e293b;
+  }}
+  .poster-footer {{
+    margin-top: 8px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #64748b;
+  }}
+</style>
+</head>
+<body>
+  <div class="poster-root" id="poster">
+    <div class="cover">
+      <div class="cover-top">
+        <span class="cover-badge">{html.escape(badge_text)}</span>
+        <span class="cover-date">{html.escape(short_date)}</span>
+      </div>
+      <div class="cover-headline">{html.escape(headline)}</div>
+    </div>
+    <div class="toc-wrap">
+      <div class="toc-kicker"><span class="toc-dot"></span>今日目录</div>
+      <div class="toc-main-title">{html.escape(date_banner)}</div>
+      <div class="toc-meta">共 {total_items} 条 · {len(sections)} 个板块 · 对应下方编号可直达原文核查</div>
+      {"".join(cards_html)}
+      <div class="poster-footer">
+        <span>下滑邮件按编号查看详情与原始出处链接</span>
+        <span>智能情报助手</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+def render_poster_png(poster_html):
+    """使用免费开源 Playwright Chromium 将目录卡片渲染为 2x 高清 PNG 字节流；未安装时优雅跳过。"""
+    if not poster_html:
+        return None
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("提示：未安装 playwright，跳过长图生成（仍正常发送 HTML 邮件）。")
+        return None
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(
+                viewport={"width": 600, "height": 900},
+                device_scale_factor=2,
+            )
+            page.set_content(poster_html, wait_until="load")
+            png_bytes = page.locator("#poster").screenshot(type="png")
+            browser.close()
+            print(f"今日目录长图生成成功: {len(png_bytes) // 1024} KB")
+            return png_bytes
+    except Exception as e:
+        print(f"警告：目录长图渲染失败，已自动降级为纯 HTML 邮件: {e}")
+        return None
+
+
 def _format_inline_md(text, accent_color):
-    """处理行内 Markdown：转义 HTML、加粗、行内代码、时间徽章、Markdown 链接与裸 URL 折叠。"""
-    # 1. 先提取 Markdown 链接 [label](url)
+    """处理行内 Markdown：转义 HTML、加粗、行内代码、时间徽章、带来源域名的可核查原文链接。"""
     tokens = []
 
     def _stash(html_snippet):
@@ -77,33 +393,37 @@ def _format_inline_md(text, accent_color):
         tokens.append(html_snippet)
         return f"@@TOKEN_{idx}@@"
 
-    def _replace_md_link(m):
-        label = html.escape(m.group(1).strip()) or "查看原文"
-        url = html.escape(m.group(2).strip(), quote=True)
+    def _make_link_badge(url, custom_label=None):
+        clean_url = url.strip().rstrip(".,;。)）]】")
+        domain = _extract_domain(clean_url)
+        label = custom_label or "查看原文"
+        if domain and domain not in label:
+            display = f"{label} · {domain}"
+        else:
+            display = label
         return _stash(
-            f'<a href="{url}" target="_blank" style="color:{accent_color};'
-            f'text-decoration:none;font-weight:600;">{label} ↗</a>'
+            f' <a href="{html.escape(clean_url, quote=True)}" target="_blank" '
+            f'style="display:inline-block;padding:1px 8px;margin-left:4px;font-size:12px;'
+            f'color:{accent_color};background-color:#f1f5f9;border:1px solid #cbd5e1;'
+            f'border-radius:10px;text-decoration:none;white-space:nowrap;">'
+            f"{html.escape(display)} ↗</a>"
         )
+
+    def _replace_md_link(m):
+        label = m.group(1).strip()
+        url = m.group(2).strip()
+        return _make_link_badge(url, custom_label=label or "查看原文")
 
     text = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", _replace_md_link, text)
+    text = re.sub(
+        r"(?:链接|原文|Link)[:：]\s*(https?://\S+)",
+        lambda m: _make_link_badge(m.group(1)),
+        text,
+    )
+    text = re.sub(r"(https?://\S+)", lambda m: _make_link_badge(m.group(1)), text)
 
-    # 2. 提取「链接: https://...」或裸 URL，折叠成美观的胶囊按钮，避免超长乱码链接刷屏
-    def _replace_raw_url(m):
-        url = html.escape(m.group(1).rstrip(".,;。)）]】"), quote=True)
-        return _stash(
-            f' <a href="{url}" target="_blank" style="display:inline-block;'
-            f'padding:1px 7px;margin-left:4px;font-size:12px;color:{accent_color};'
-            f'background-color:#f1f5f9;border:1px solid #cbd5e1;border-radius:10px;'
-            f'text-decoration:none;white-space:nowrap;">查看原文 ↗</a>'
-        )
-
-    text = re.sub(r"(?:链接|原文|Link)[:：]\s*(https?://\S+)", _replace_raw_url, text)
-    text = re.sub(r"(https?://\S+)", _replace_raw_url, text)
-
-    # 3. HTML 转义剩余普通文本
     escaped = html.escape(text)
 
-    # 4. 时间徽章 [12-09 21:55] 或 [12-09]
     escaped = re.sub(
         r"\[(\d{2}-\d{2}(?:\s+\d{2}:\d{2})?|热搜[^\]]*)\]",
         r'<span style="display:inline-block;padding:1px 6px;margin-right:6px;'
@@ -111,8 +431,6 @@ def _format_inline_md(text, accent_color):
         r'border-radius:4px;vertical-align:middle;">\1</span>',
         escaped,
     )
-
-    # 5. 加粗 **text** 与行内代码 `code`
     escaped = re.sub(
         r"\*\*(.+?)\*\*",
         r'<strong style="color:#0f172a;font-weight:700;">\1</strong>',
@@ -125,7 +443,6 @@ def _format_inline_md(text, accent_color):
         escaped,
     )
 
-    # 6. 还原链接 token
     for idx, snippet in enumerate(tokens):
         escaped = escaped.replace(f"@@TOKEN_{idx}@@", snippet)
 
@@ -133,7 +450,6 @@ def _format_inline_md(text, accent_color):
 
 
 def _render_table(table_lines, accent_color):
-    """将 Markdown 表格渲染为适配邮件客户端的精致 HTML 表格。"""
     rows = []
     for line in table_lines:
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -179,10 +495,12 @@ def render_markdown_to_html(
     accent_color="#2563eb",
     header_emoji="📰",
     extra_top_html="",
+    has_poster=False,
 ):
-    """将 Markdown 日报/周报转换为适配 Gmail / QQ / 126 邮箱的高颜值内联 CSS HTML。"""
+    """将 Markdown 转为小黑盒风卡片式 HTML（全局 01/02/03 编号与目录长图一一对应，便于核查）。"""
     lines = md_text.splitlines()
     blocks = []
+    global_idx = 0
     i = 0
 
     while i < len(lines):
@@ -193,7 +511,6 @@ def render_markdown_to_html(
             i += 1
             continue
 
-        # 过滤水平分割线
         if re.fullmatch(r"[-*_]{3,}", stripped):
             blocks.append(
                 '<hr style="border:none;border-top:1px solid #e2e8f0;margin:18px 0;">'
@@ -201,7 +518,6 @@ def render_markdown_to_html(
             i += 1
             continue
 
-        # Markdown 表格
         if stripped.startswith("|") and "|" in stripped[1:]:
             table_lines = []
             while i < len(lines) and lines[i].strip().startswith("|"):
@@ -210,7 +526,6 @@ def render_markdown_to_html(
             blocks.append(_render_table(table_lines, accent_color))
             continue
 
-        # 引用块（如 > 速读提示：...）渲染为高亮速读卡片
         if stripped.startswith(">"):
             quote_lines = []
             while i < len(lines) and lines[i].strip().startswith(">"):
@@ -222,12 +537,11 @@ def render_markdown_to_html(
             blocks.append(
                 f'<div style="margin:0 0 18px 0;padding:14px 16px;'
                 f'background-color:#f8fafc;border-left:4px solid {accent_color};'
-                f'border-radius:0 8px 8px 0;font-size:14px;line-height:1.7;color:#1e293b;">'
+                f'border-radius:0 10px 10px 0;font-size:14px;line-height:1.7;color:#1e293b;">'
                 f"{quote_html}</div>"
             )
             continue
 
-        # 标题（# / ## / ### 或 一、二、三、开头的大板块标题）
         h_match = re.match(r"^(#{1,3})\s+(.+)$", stripped)
         cn_h_match = re.match(r"^([一二三四五六七八九十]+、.+)$", stripped)
         if h_match:
@@ -241,9 +555,9 @@ def render_markdown_to_html(
                 )
             elif level == 2:
                 blocks.append(
-                    f'<h3 style="margin:22px 0 12px 0;padding:8px 12px;font-size:16px;'
-                    f'font-weight:700;color:#0f172a;background-color:#f1f5f9;'
-                    f'border-left:4px solid {accent_color};border-radius:4px;">{text}</h3>'
+                    f'<h3 style="margin:22px 0 12px 0;padding:9px 14px;font-size:16px;'
+                    f'font-weight:800;color:{accent_color};background-color:#f8fafc;'
+                    f'border-left:4px solid {accent_color};border-radius:6px;">{text}</h3>'
                 )
             else:
                 blocks.append(
@@ -255,14 +569,13 @@ def render_markdown_to_html(
         if cn_h_match:
             text = _format_inline_md(cn_h_match.group(1).strip(), accent_color)
             blocks.append(
-                f'<h3 style="margin:22px 0 12px 0;padding:8px 12px;font-size:16px;'
-                f'font-weight:700;color:#0f172a;background-color:#f1f5f9;'
-                f'border-left:4px solid {accent_color};border-radius:4px;">{text}</h3>'
+                f'<h3 style="margin:22px 0 12px 0;padding:9px 14px;font-size:16px;'
+                f'font-weight:800;color:{accent_color};background-color:#f8fafc;'
+                f'border-left:4px solid {accent_color};border-radius:6px;">{text}</h3>'
             )
             i += 1
             continue
 
-        # 有序或无序列表项
         ol_match = re.match(r"^(\d+)[.、]\s+(.+)$", stripped)
         ul_match = re.match(r"^[-*•]\s+(.+)$", stripped)
         if ol_match or ul_match:
@@ -273,17 +586,15 @@ def render_markdown_to_html(
                 m_ul = re.match(r"^[-*•]\s+(.+)$", cur)
                 if not m_ol and not m_ul:
                     break
+                global_idx += 1
+                num_label = f"{global_idx:02d}"
                 badge = (
-                    f'<span style="display:inline-block;min-width:20px;height:20px;'
-                    f'line-height:20px;text-align:center;font-size:11px;font-weight:700;'
-                    f'color:#ffffff;background-color:{accent_color};border-radius:50%;'
-                    f'margin-right:8px;vertical-align:top;">{m_ol.group(1)}</span>'
-                    if m_ol
-                    else f'<span style="color:{accent_color};font-weight:700;'
-                    f'margin-right:8px;">●</span>'
+                    f'<span style="display:inline-block;min-width:24px;height:20px;'
+                    f'line-height:20px;text-align:center;font-size:11px;font-weight:800;'
+                    f'color:#ffffff;background-color:{accent_color};border-radius:6px;'
+                    f'margin-right:8px;vertical-align:middle;">{num_label}</span>'
                 )
                 body_text = m_ol.group(2) if m_ol else m_ul.group(1)
-                # 合并紧随其后的缩进续行（例如单独一行的链接）
                 i += 1
                 while i < len(lines):
                     nxt = lines[i]
@@ -298,20 +609,31 @@ def render_markdown_to_html(
                     else:
                         break
                 items_html.append(
-                    f'<div style="padding:10px 12px;margin-bottom:8px;background-color:#ffffff;'
-                    f'border:1px solid #e2e8f0;border-radius:8px;font-size:14px;'
-                    f'line-height:1.65;color:#1e293b;">'
+                    f'<div style="padding:11px 14px;margin-bottom:9px;background-color:#ffffff;'
+                    f'border:1px solid #e2e8f0;border-radius:10px;font-size:14px;'
+                    f'line-height:1.68;color:#1e293b;">'
                     f'{badge}<span>{_format_inline_md(body_text, accent_color)}</span></div>'
                 )
             blocks.append("".join(items_html))
             continue
 
-        # 普通段落
         blocks.append(
             f'<p style="margin:0 0 12px 0;font-size:14px;line-height:1.7;color:#334155;">'
             f'{_format_inline_md(stripped, accent_color)}</p>'
         )
         i += 1
+
+    poster_block = (
+        '<div style="margin:0 0 20px 0;text-align:center;">'
+        '<img src="cid:daily_poster" alt="今日目录长图" '
+        'style="width:100%;max-width:600px;height:auto;border-radius:12px;'
+        'border:1px solid #e2e8f0;display:block;margin:0 auto;">'
+        '<div style="margin-top:6px;font-size:12px;color:#64748b;">'
+        '👆 长按或右键可保存「今日目录」长图 · 下方详情与上方 01/02/03 编号一一对应，附原文域名便于核查'
+        "</div></div>"
+        if has_poster
+        else ""
+    )
 
     body_html = "\n".join(blocks)
     safe_title = html.escape(title)
@@ -320,26 +642,27 @@ def render_markdown_to_html(
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
-<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f1f5f9;padding:20px 10px;">
+<body style="margin:0;padding:0;background-color:#eef6fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#eef6fa;padding:20px 10px;">
     <tr>
       <td align="center">
-        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:720px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:720px;background-color:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #dbeafe;">
           <tr>
             <td style="background-color:{accent_color};padding:22px 26px;color:#ffffff;">
-              <div style="font-size:21px;font-weight:700;line-height:1.35;">{header_emoji} {safe_title}</div>
-              {f'<div style="margin-top:6px;font-size:13px;opacity:0.9;">{safe_subtitle}</div>' if safe_subtitle else ''}
+              <div style="font-size:21px;font-weight:800;line-height:1.35;">{header_emoji} {safe_title}</div>
+              {f'<div style="margin-top:6px;font-size:13px;opacity:0.92;">{safe_subtitle}</div>' if safe_subtitle else ''}
             </td>
           </tr>
           <tr>
             <td style="padding:22px 24px 12px 24px;">
               {extra_top_html}
+              {poster_block}
               {body_html}
             </td>
           </tr>
           <tr>
             <td style="padding:14px 24px 18px 24px;background-color:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;">
-              由智能情报助手自动整理推送 · 点击每条右侧「查看原文 ↗」即可直达原始来源
+              由智能情报助手自动整理 · 每条均附来源域名与直达链接，方便快速核查溯源
             </td>
           </tr>
         </table>
@@ -359,8 +682,12 @@ def send_html_email(
     header_emoji="📰",
     subtitle="",
     extra_top_html="",
+    enable_poster=True,
+    poster_badge="每日早报",
+    poster_title="每日情报",
+    poster_bg_gradient="linear-gradient(180deg, #dcf2f8 0%, #eef7fb 50%, #f4f9fc 100%)",
 ):
-    """独立逐个发送 HTML+纯文本双格式邮件（支持单/多邮箱，互不可见，杜绝空白邮件）。"""
+    """独立逐个发送「方案A+B」邮件：内嵌 2x 高清今日目录长图 + 编号对齐的可核查 HTML 详情卡片。"""
     if not md_content or not md_content.strip():
         raise ValueError("邮件正文为空，拒绝发送")
 
@@ -375,6 +702,17 @@ def send_html_email(
     if not receivers:
         raise ValueError("未配置有效的收件邮箱")
 
+    poster_png = None
+    if enable_poster:
+        poster_html = build_poster_html(
+            md_content,
+            badge_text=poster_badge,
+            poster_title=poster_title,
+            accent_color=accent_color,
+            bg_gradient=poster_bg_gradient,
+        )
+        poster_png = render_poster_png(poster_html)
+
     html_content = render_markdown_to_html(
         md_content,
         title=subject,
@@ -382,20 +720,36 @@ def send_html_email(
         accent_color=accent_color,
         header_emoji=header_emoji,
         extra_top_html=extra_top_html,
+        has_poster=bool(poster_png),
     )
 
+    date_tag = get_beijing_now().strftime("%Y-%m-%d")
     failed = []
     with smtplib.SMTP_SSL(smtp_server, smtp_port) as server:
         server.login(sender, password)
         for receiver in receivers:
             try:
-                msg = MIMEMultipart("alternative")
-                msg["From"] = formataddr((str(Header(sender_name, "utf-8")), sender))
-                msg["To"] = receiver
-                msg["Subject"] = Header(subject, "utf-8")
-                msg.attach(MIMEText(md_content, "plain", "utf-8"))
-                msg.attach(MIMEText(html_content, "html", "utf-8"))
-                server.sendmail(sender, [receiver], msg.as_string())
+                root = MIMEMultipart("related")
+                root["From"] = formataddr((str(Header(sender_name, "utf-8")), sender))
+                root["To"] = receiver
+                root["Subject"] = Header(subject, "utf-8")
+
+                alt = MIMEMultipart("alternative")
+                alt.attach(MIMEText(md_content, "plain", "utf-8"))
+                alt.attach(MIMEText(html_content, "html", "utf-8"))
+                root.attach(alt)
+
+                if poster_png:
+                    img = MIMEImage(poster_png, _subtype="png")
+                    img.add_header("Content-ID", "<daily_poster>")
+                    img.add_header(
+                        "Content-Disposition",
+                        "inline",
+                        filename=f"digest_{date_tag}.png",
+                    )
+                    root.attach(img)
+
+                server.sendmail(sender, [receiver], root.as_string())
                 print(f"发送成功 -> {receiver}")
             except Exception as e:
                 print(f"发送失败 -> {receiver}: {e}")
@@ -452,7 +806,6 @@ def build_weekly_charts_html(daily_counts, section_counts, accent_color="#2563eb
     if len(top_section) > 10:
         top_section = top_section[:10] + "…"
 
-    # 1. KPI 图标卡片行
     kpi_html = f"""
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:18px;border-collapse:separate;border-spacing:8px 0;">
       <tr>
@@ -475,7 +828,6 @@ def build_weekly_charts_html(daily_counts, section_counts, accent_color="#2563eb
     </table>
     """
 
-    # 2. 每日资讯量水平柱状图
     max_day = max((c for _, c in daily_counts), default=1) or 1
     day_bars = []
     for date_str, count in daily_counts:
@@ -502,7 +854,6 @@ def build_weekly_charts_html(daily_counts, section_counts, accent_color="#2563eb
         else ""
     )
 
-    # 3. 板块分布水平条形图
     sec_bars = []
     if section_counts:
         total_sec = sum(section_counts.values()) or 1

@@ -173,6 +173,9 @@ def run_weekly():
             header_emoji=cfg["emoji"],
             subtitle=subtitle,
             extra_top_html=charts_html,
+            enable_poster=True,
+            poster_badge="每周总结",
+            poster_title=cfg["name"],
         )
 
 
