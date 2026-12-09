@@ -118,13 +118,15 @@ def parse_digest_structure(md_text):
             continue
 
         if s.startswith(">") and not headline:
-            q = re.sub(r"^>+\s*", "", s)
-            q = re.sub(r"^(?:本周)?速读提示[:：]\s*", "", q).replace("**", "").strip()
-            if q:
-                # 取第一句作为封面主标题
-                first = re.split(r"[。！？!?；;]", q)[0].strip()
-                headline = first[:36] + ("…" if len(first) > 36 else "")
-            i += 1
+            quote_parts = []
+            while i < len(lines) and lines[i].strip().startswith(">"):
+                q = re.sub(r"^>+\s*", "", lines[i].strip())
+                q = re.sub(r"^(?:本周)?速读提示[:：]\s*", "", q).replace("**", "").strip()
+                if q:
+                    quote_parts.append(q)
+                i += 1
+            if quote_parts:
+                headline = " ".join(quote_parts)
             continue
 
         h_match = re.match(r"^#{1,2}\s+(.+)$", s)
@@ -269,11 +271,18 @@ def build_poster_html(
     color: #1e293b;
   }}
   .cover-headline {{
-    font-size: 26px;
-    font-weight: 900;
-    line-height: 1.38;
-    color: #0f172a;
-    letter-spacing: 0.3px;
+    font-size: 14.5px;
+    font-weight: 500;
+    line-height: 1.72;
+    color: #1e293b;
+    padding: 12px 15px;
+    background: rgba(255, 255, 255, 0.82);
+    border-left: 4px solid {accent_color};
+    border-radius: 0 10px 10px 0;
+  }}
+  .cover-headline-label {{
+    font-weight: 800;
+    color: {accent_color};
   }}
   .toc-wrap {{
     padding: 22px 24px 24px 24px;
@@ -359,7 +368,7 @@ def build_poster_html(
         <span class="cover-badge">{html.escape(badge_text)}</span>
         <span class="cover-date">{html.escape(short_date)}</span>
       </div>
-      <div class="cover-headline">{html.escape(headline)}</div>
+      <div class="cover-headline"><span class="cover-headline-label">速读提示：</span>{html.escape(headline)}</div>
     </div>
     <div class="toc-wrap">
       <div class="toc-kicker"><span class="toc-dot"></span>今日目录</div>
