@@ -12,22 +12,28 @@ from openai import OpenAI
 
 from email_utils import call_llm_with_thinking, save_daily_archive, send_html_email
 
-# 1. 第一优先级：中国国内官媒直连 RSS（链接直达国内官网，无需经过 Google）
+# 1. 第一优先级：中国国内官媒直连 RSS（覆盖时政/财经/法治/科技/教育/社会/外交，链接直达国内官网）
 DOMESTIC_RSS_FEEDS = {
     "人民网-时政": "http://www.people.com.cn/rss/politics.xml",
     "人民网-财经政策": "http://www.people.com.cn/rss/finance.xml",
     "人民网-法治": "http://www.people.com.cn/rss/legal.xml",
     "人民网-科技": "http://www.people.com.cn/rss/it.xml",
+    "人民网-教育": "http://www.people.com.cn/rss/edu.xml",
+    "人民网-社会民生": "http://www.people.com.cn/rss/society.xml",
+    "人民网-国际外交": "http://www.people.com.cn/rss/world.xml",
     "中新网-时政": "https://www.chinanews.com.cn/rss/china.xml",
+    "中新网-财经": "https://www.chinanews.com.cn/rss/finance.xml",
+    "中新网-国际": "https://www.chinanews.com.cn/rss/world.xml",
 }
 
-# 2. 第一优先级：江苏五大官方/官媒直采页面（链接直达国内官网，按 URL 日期严控时效）
-JIANGSU_DIRECT_PAGES = [
+# 2. 第一优先级：江苏五大官方/官媒直采 + 新华网科技直采（链接直达国内官网，按 URL 日期严控时效）
+DIRECT_NEWS_PAGES = [
     ("人民网-江苏", "http://js.people.com.cn/"),
     ("新华网-江苏", "http://js.news.cn/"),
     ("中国新闻网-江苏", "https://www.js.chinanews.com.cn/"),
     ("中国江苏网", "https://www.jschina.com.cn/"),
     ("江苏省人民政府", "https://www.jiangsu.gov.cn/"),
+    ("新华网-科技重器", "http://www.news.cn/tech/"),
 ]
 
 # 3. 辅助兜底源（Google News 仅在国内直采条数不足时少量补充，不喧宾夺主）
@@ -167,8 +173,8 @@ def _collect_rss(feeds, cutoff_time, beijing_tz, seen_titles, max_per_feed, max_
     return items
 
 
-def fetch_jiangsu_direct(seen_titles, max_per_site=10, max_total=45):
-    """直接抓取江苏五大官媒/政府官网页面，按 URL 日期严控近 2 天时效，输出真实国内直连 URL"""
+def fetch_direct_official_pages(seen_titles, max_per_site=15, max_total=80):
+    """直接抓取江苏五大官媒/政府官网与新华网科技频道，按 URL 日期严控近 2 天时效，输出真实国内直连 URL"""
     beijing_now = datetime.now(timezone.utc) + timedelta(hours=8)
     valid_dates = set()
     for delta in (0, 1):
@@ -186,7 +192,7 @@ def fetch_jiangsu_direct(seen_titles, max_per_site=10, max_total=45):
         )
     }
 
-    for source_name, base_url in JIANGSU_DIRECT_PAGES:
+    for source_name, base_url in DIRECT_NEWS_PAGES:
         if len(results) >= max_total:
             break
         try:
@@ -235,13 +241,13 @@ def fetch_jiangsu_direct(seen_titles, max_per_site=10, max_total=45):
     return results
 
 
-def fetch_recent_news(hours=24, max_per_feed=14, max_domestic_posts=70):
-    """以中国国内官媒直连信源为主抓取过去 24 小时时政，Google/国际信源仅作少量辅助"""
+def fetch_recent_news(hours=24, max_per_feed=15, max_domestic_posts=120):
+    """以中国国内官媒直连信源为主全面抓取过去 24 小时考公时政，Google/国际信源仅作少量辅助"""
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
     beijing_tz = timezone(timedelta(hours=8))
     seen_titles = set()
 
-    # 1. 全国官媒直连 RSS（人民网/中新网）
+    # 1. 全国官媒直连 RSS（人民网 7 频道 + 中新网 3 频道）
     domestic_rss = _collect_rss(
         DOMESTIC_RSS_FEEDS,
         cutoff_time,
@@ -251,15 +257,15 @@ def fetch_recent_news(hours=24, max_per_feed=14, max_domestic_posts=70):
         max_items=max_domestic_posts,
     )
 
-    # 2. 江苏五大官媒/政府官网直采（纯国内直连 URL）
-    jiangsu_direct = fetch_jiangsu_direct(seen_titles, max_per_site=10, max_total=45)
+    # 2. 江苏五大官媒/政府官网 + 新华网科技直采（纯国内直连 URL）
+    direct_pages = fetch_direct_official_pages(seen_titles, max_per_site=15, max_total=80)
 
     # 3. 国内高密度热榜与要闻汇总：每日 60 秒 + 微博热搜 + 百度热搜
     daily_60s = fetch_60s_daily()
     weibo_hot = fetch_weibo_hot(limit=15)
-    baidu_hot = fetch_baidu_hot(limit=12)
+    baidu_hot = fetch_baidu_hot(limit=15)
 
-    # 4. 国际/Google 仅作少量辅助（最多各 3 条）
+    # 4. 理论评论与涉华国际仅作少量辅助（最多各 3 条）
     aux_rss = _collect_rss(
         AUXILIARY_RSS_FEEDS,
         cutoff_time,
@@ -269,9 +275,9 @@ def fetch_recent_news(hours=24, max_per_feed=14, max_domestic_posts=70):
         max_items=6,
     )
 
-    collected = domestic_rss + jiangsu_direct + daily_60s + weibo_hot + baidu_hot + aux_rss
+    collected = domestic_rss + direct_pages + daily_60s + weibo_hot + baidu_hot + aux_rss
     print(
-        f"共抓取全国官媒 RSS {len(domestic_rss)} 条，江苏官媒直采 {len(jiangsu_direct)} 条，"
+        f"共抓取全国官媒 RSS {len(domestic_rss)} 条，江苏及科技官媒直采 {len(direct_pages)} 条，"
         f"每日60秒 {len(daily_60s)} 条，微博热搜 {len(weibo_hot)} 条，"
         f"百度热搜 {len(baidu_hot)} 条，辅助源 {len(aux_rss)} 条"
     )
@@ -279,7 +285,7 @@ def fetch_recent_news(hours=24, max_per_feed=14, max_domestic_posts=70):
 
 
 def summarize_with_ai(raw_news):
-    """调用大模型提炼国考与江苏公考/事业编时政考点"""
+    """调用大模型提炼国考与江苏公考/事业编高含金量时政考点"""
     if not raw_news.strip():
         return "过去 24 小时内暂无重点公考时政新动态。"
 
@@ -293,22 +299,24 @@ def summarize_with_ai(raw_news):
         base_url=base_url,
     )
 
-    prompt = f"""你是一位资深中国公务员考试（国考）与江苏省公务员考试（苏考）/江苏事业单位考试（公共基础知识）时政教研专家。当前北京时间是 {beijing_now}。
-以下是过去 24 小时内抓取到的中国国内权威官媒、江苏官媒、政务动态、热搜要闻及少量国际辅助参考（均附带来源与北京时间）：
+    prompt = f"""你是一位拥有 15 年命题研究经验的中国公务员考试（国考）与江苏省公务员考试（苏考）/江苏事业单位考试（公共基础知识）首席时政教研专家。当前北京时间是 {beijing_now}。
+以下是过去 24 小时内抓取到的中国国内权威官媒（人民网/中新网/新华网）、江苏五大官方媒体、政务动态与热搜要闻（均附带来源与北京时间）：
 
 {raw_news}
 
-请严格按以下要求，整理成一封简洁高效、适合早晨通勤速读的【公考时政日报】（使用标准 Markdown 排版）：
-1. **开头速读提示（必须输出）**：第一行必须以 `> 速读提示：` 开头，用 2-3 句话提炼今天全国与江苏最核心的 3 个必看考点。
-2. **国内信源为主，国外仅作辅助**：核心条目优先采用人民网、新华网、央视、中新网、交汇点/中国江苏网、江苏省政府、每日60秒、微博/百度热搜等中国国内权威信源；标注 `[国际视角辅助]` 的国际条目仅在涉及重大外交或经贸时最多保留 1-2 条。
-3. **每板块精选 10-15 条（有实料才列，绝不编造）**：剔除娱乐八卦、社会奇闻、商业广告和过时旧闻；同类新闻合并去重，每条格式为 `1. [MM-DD HH:MM] **核心主体/事件**：用 1 句精炼的考点化语言概括（突出主体、关键数字与政策提法） [查看原文](完整链接)`。
-4. **纯净输出（严禁输出任何元注释）**：直接输出正式日报，**绝对不要**在文首或文末写任何诸如“说明：已剔除娱乐八卦…”、“注：24小时内有效素材共XX条，已如实列出，未凑数”之类的自言自语或说明文字。
-5. **严格按三大板块输出**：
-   - `## 一、全国公考核心时政`（10-15 条，国考/省考/公基通用：中央重大会议与讲话、国务院及部委新政、重大科技突破、重要法律法规、民生数据及重要外交动态）
-   - `## 二、江苏公考与事业编专项热点`（10-15 条，苏考/江苏公基重点：江苏省委省政府重点部署、长三角一体化、江苏新质生产力/经济大省挑大梁、江苏民生政策及江苏招考动态）
-   - `## 三、今日考点速记 & 申论素材`
-     - `### 行测常识 / 公基速记`：3-5 条可直接背诵的精准考点（会议名、首创成果、关键数据、新规要点）
-     - `### 申论金句 / 写作角度`：1-2 条可直接用于申论写作的规范表述，并注明适用主题"""
+请严格按照**公考命题标准**，整理成一份**信息全面、考点精准、适合备考积累与核查**的【公考时政日报】（使用标准 Markdown 排版）：
+1. **开头速读提示（必须输出）**：第一行必须以 `> 速读提示：` 开头，用 2-3 句话点出今天全国与江苏最可能进考卷的 3 个核心命题热点。
+2. **严格按公考标准筛选（宁缺非考点，全面留真考点）**：
+   - **必留高价值考点**：中央重大会议与高层讲话/重要文章、国务院及各部委新出台的政策/条例/法律法规、宏观经济与民生关键数据、大国重器与“首台/首套/首次/全球最大”科技突破、重要多边/元首外交、江苏省委省政府部署、长三角一体化、江苏新质生产力与招考动态。
+   - **坚决剔除无关噪音**：普通地方文旅宣传、一般性治安案件/事故、娱乐八卦、纯商业促销、与华无关的国外花边新闻；同类新闻合并去重，优先保留国内官媒直连原文链接。
+3. **条目统一考公化写法**：每条严格采用 `1. [MM-DD HH:MM] **[考向标签] 核心事件/文件全称**：用 1-2 句精炼的考点化语言概括（准确写出发布主体、法规/文件全称、关键数字与核心提法） [查看原文](完整链接)`。考向标签从 `[政治理论]` `[政策法规]` `[科技常识]` `[经济民生]` `[大国外交]` `[江苏考情]` 中选用。
+4. **纯净输出（严禁任何元注释）**：直接输出正式日报，绝对不要写任何“说明：已剔除…”、“注：共XX条，未凑数”等自言自语。
+5. **全面覆盖五大备考板块**：
+   - `## 一、中央高层与政策法规`（精选 10-14 条：重大会议、领导人重要活动与讲话、国务院及部委新政、重要法律法规与条例）
+   - `## 二、经济民生、科技重器与大国外交`（精选 10-14 条：宏观经济数据与产业政策、重大科技首创与工程突破、教育医疗养老民生新规、重要涉华外交与国际合作）
+   - `## 三、江苏公考与事业编专项热点`（精选 12-16 条：江苏省委省政府部署、江苏经济大省挑大梁与新质生产力、长三角一体化、江苏地方法规与民生实事、江苏公务员/事业编招考动态）
+   - `## 四、行测常识 & 公基必背考点速记`（提炼 6-8 条可直接背诵的高频考点，格式为 `1. **【考点类别】**：一句话精准记忆点（含全称/数字/首创亮点）`）
+   - `## 五、申论规范表达 & 写作素材库`（提炼 3 条可直接写入申论大作文或对策题的规范表述，格式为 `1. **【适用主题】**：规范金句表述 + 今日对应案例支撑`）"""
 
     return call_llm_with_thinking(
         client=client,
@@ -317,7 +325,7 @@ def summarize_with_ai(raw_news):
         base_url=base_url,
         temperature=0.3,
         thinking_max_tokens=32768,
-        fallback_max_tokens=4500,
+        fallback_max_tokens=6000,
     )
 
 
