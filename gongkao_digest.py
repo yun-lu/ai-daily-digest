@@ -221,7 +221,7 @@ def summarize_with_ai(raw_news):
 
 
 def send_email(content):
-    """通过 SMTP 发送邮件（支持同时推送给多个收件邮箱，用逗号/分号/换行分隔）"""
+    """通过 SMTP 逐个独立发送邮件，收件人互不可见且互不干扰（支持 QQ / 126 / Gmail 等任意邮箱）"""
     smtp_server = os.environ["SMTP_SERVER"]
     smtp_port = int(os.environ.get("SMTP_PORT") or 465)
     sender = os.environ["EMAIL_SENDER"]
@@ -234,15 +234,24 @@ def send_email(content):
     beijing_date = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
     subject = f"【公考时政日报】国考 & 江苏公考/事业编热点 ({beijing_date})"
 
-    msg = MIMEText(content, "plain", "utf-8")
-    msg["From"] = formataddr((str(Header("公考时政助手", "utf-8")), sender))
-    msg["To"] = ", ".join(receivers)
-    msg["Subject"] = Header(subject, "utf-8")
-
+    failed = []
     with smtplib.SMTP_SSL(smtp_server, smtp_port) as server:
         server.login(sender, password)
-        server.sendmail(sender, receivers, msg.as_string())
-    print(f"公考时政日报发送成功！共发送给 {len(receivers)} 个邮箱。")
+        for receiver in receivers:
+            try:
+                msg = MIMEText(content, "plain", "utf-8")
+                msg["From"] = formataddr((str(Header("公考时政助手", "utf-8")), sender))
+                msg["To"] = receiver
+                msg["Subject"] = Header(subject, "utf-8")
+                server.sendmail(sender, [receiver], msg.as_string())
+                print(f"发送成功 -> {receiver}")
+            except Exception as e:
+                print(f"发送失败 -> {receiver}: {e}")
+                failed.append(receiver)
+
+    if len(failed) == len(receivers):
+        raise RuntimeError(f"所有收件邮箱均发送失败: {failed}")
+    print(f"公考时政日报发送完成：成功 {len(receivers) - len(failed)} 个，失败 {len(failed)} 个。")
 
 
 if __name__ == "__main__":
