@@ -207,12 +207,15 @@ def build_poster_html(
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
     width: 600px;
     background: #ffffff;
-    font-family: "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
   }}
   .poster-root {{
@@ -369,13 +372,21 @@ def render_poster_png(poster_html):
 
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            try:
+                # 优先复用 GitHub Ubuntu Runner 预装的 Chrome，免去下载 150MB Chromium
+                browser = p.chromium.launch(channel="chrome")
+            except Exception:
+                browser = p.chromium.launch()
             page = browser.new_page(
                 viewport={"width": 600, "height": 900},
                 device_scale_factor=2,
             )
-            page.set_content(poster_html, wait_until="load")
-            png_bytes = page.locator("#poster").screenshot(type="png")
+            page.set_content(poster_html, wait_until="networkidle", timeout=15000)
+            try:
+                page.evaluate("() => document.fonts.ready")
+            except Exception:
+                pass
+            png_bytes = page.locator("#poster").screenshot(type="png", timeout=15000)
             browser.close()
             print(f"今日目录长图生成成功: {len(png_bytes) // 1024} KB")
             return png_bytes
