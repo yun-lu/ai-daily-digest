@@ -80,18 +80,21 @@ def _extract_domain(url):
         return ""
 
 
-def _strip_md_for_toc(text):
-    """清洗单条列表文本，提炼出适合目录长图展示的精炼标题。"""
+def _strip_md_for_toc(text, keep_full=False):
+    """清洗单条列表文本：含链接的新闻条目提炼精炼标题；无链接的总结/速记/素材条目保留完整正文。"""
     t = re.sub(r"\[([^\]]+)\]\(https?://[^\s)]+\)", "", text)
     t = re.sub(r"(?:链接|原文|Link)[:：]\s*https?://\S+", "", t)
     t = re.sub(r"https?://\S+", "", t)
     t = re.sub(r"^\[\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\]\s*", "", t)
     t = re.sub(r"^\[[^\]]+\]\s*", "", t)
-    t = t.replace("**", "").replace("`", "").strip(" ：:;；。-—")
+    t = t.replace("**", "").replace("`", "").strip(" ：:;；-—")
 
-    # 优先取冒号前的核心标题；若过短则取第一句
+    if keep_full:
+        return t
+
+    # 新闻类条目：优先取冒号前的核心标题（跳过仅含【短标签】的情况）；否则取第一句
     m = re.match(r"^([^：:。！？!?]{6,42})[：:]", t)
-    if m:
+    if m and not re.fullmatch(r"【[^】]+】", m.group(1).strip()):
         return m.group(1).strip()
     first_sentence = re.split(r"[。！？!?]", t)[0].strip()
     if len(first_sentence) > 38:
@@ -157,7 +160,14 @@ def parse_digest_structure(md_text):
                 current_sec = {"title": "今日重点", "items": []}
                 sections.append(current_sec)
             global_idx += 1
-            current_sec["items"].append((f"{global_idx:02d}", _strip_md_for_toc(body)))
+            # 不含链接的条目（如行测速记、申论素材、风向总结、追星贴士）在长图中直接完整展示，不做简写截断
+            has_link = bool(re.search(r"https?://", body))
+            is_summary_sec = any(
+                kw in current_sec["title"]
+                for kw in ("速记", "素材", "申论", "考点", "风向", "贴士", "趋势", "建议", "行程")
+            )
+            toc_text = _strip_md_for_toc(body, keep_full=(not has_link or is_summary_sec))
+            current_sec["items"].append((f"{global_idx:02d}", toc_text))
             continue
 
         i += 1
@@ -189,11 +199,17 @@ def build_poster_html(
     cards_html = []
     for sec in sections:
         rows = []
-        for num, short_title in sec["items"]:
+        for num, item_text in sec["items"]:
+            escaped_text = html.escape(item_text)
+            escaped_text = re.sub(
+                r"^(【[^】]+】\s*[:：]?)",
+                r'<strong style="color:#0f172a;font-weight:700;">\1</strong>',
+                escaped_text,
+            )
             rows.append(
                 f'<div class="toc-row">'
                 f'<span class="toc-num">{num}</span>'
-                f'<span class="toc-text">{html.escape(short_title)}</span>'
+                f'<span class="toc-text">{escaped_text}</span>'
                 f"</div>"
             )
         cards_html.append(
