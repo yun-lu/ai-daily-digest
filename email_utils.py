@@ -835,6 +835,7 @@ def render_markdown_to_html(
     lines = md_text.splitlines()
     blocks = []
     global_idx = 0
+    skipped_cover_quote = False
     i = 0
 
     while i < len(lines):
@@ -865,6 +866,10 @@ def render_markdown_to_html(
             while i < len(lines) and lines[i].strip().startswith(">"):
                 quote_lines.append(lines[i].strip().lstrip(">").strip())
                 i += 1
+            # 顶部高清长图已完整展示开头速读提示，下方 HTML 正文不再重复渲染同一块
+            if has_poster and not skipped_cover_quote:
+                skipped_cover_quote = True
+                continue
             quote_html = "<br>".join(
                 _format_inline_md(ql, accent_color) for ql in quote_lines if ql
             )
