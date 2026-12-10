@@ -13,37 +13,35 @@ from openai import OpenAI
 
 from email_utils import call_llm_with_thinking, save_daily_archive, send_html_email
 
-# 1. 第一/二优先级：中国国内主流媒体信源（新浪/网易/搜狐/腾讯/澎湃/中华网/北青网/微博/人民网）
+# 1. 第一/二优先级：中国国内主流媒体与中文实时资讯（新浪/网易/搜狐/腾讯/澎湃/中华网/官媒/微博）
 DOMESTIC_SITES = (
-    "site:sina.com.cn OR site:163.com OR site:sohu.com OR site:qq.com "
-    "OR site:thepaper.cn OR site:china.com OR site:ynet.com OR site:weibo.com"
+    "site:sina.com.cn OR site:sina.cn OR site:163.com OR site:sohu.com OR site:qq.com "
+    "OR site:thepaper.cn OR site:china.com OR site:ynet.com OR site:news.cn OR site:people.com.cn"
 )
 DOMESTIC_FEEDS = {
-    "国内主流娱乐媒体(新浪/网易/搜狐/腾讯)": (
+    "国内主流娱乐媒体": (
         "https://news.google.com/rss/search?"
         f"q={urllib.parse.quote(f'丁禹兮 ({DOMESTIC_SITES}) when:1d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
-    "国内影视/综艺/代言/工作室": (
+    "国内行程/官宣/公益/影视/时尚": (
         "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote(f'丁禹兮 (新剧 OR 综艺 OR 代言 OR 活动 OR 工作室 OR 官宣 OR 路透 OR 直播) ({DOMESTIC_SITES}) when:2d')}"
+        f"q={urllib.parse.quote(f'丁禹兮 (官宣 OR 行程 OR 公益 OR 联合国 OR 新剧 OR 综艺 OR 代言 OR 活动 OR 工作室 OR 路透 OR 直播 OR 时尚 OR 杂志 OR 盛典 OR 亮相) ({DOMESTIC_SITES}) when:1d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "中文全网实时动态": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('丁禹兮 when:1d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
     "人民网娱乐": "http://www.people.com.cn/rss/ent.xml",
 }
 
-# 2. 第三优先级（兜底补充）：仅在国内信源条数不足 8 条时才启用全网补充
-SUPPLEMENT_FEEDS = {
-    "全网补充动态": (
-        "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote('丁禹兮 when:1d')}"
-        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-    ),
-}
-
 USER_AGENT = "Mozilla/5.0 (compatible; DingYuxiDailyDigest/1.0)"
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 WHITESPACE_RE = re.compile(r"\s+")
+SOURCE_SUFFIX_RE = re.compile(r"\s*[-–—|_]\s*[^-–—|_]{2,15}$")
+DEDUP_NOISE_RE = re.compile(r"[\s#【】\[\]()（）《》“”\"'‘’：:，,。！？!?·|_\-—]+")
 
 
 def clean_summary(raw_html, max_len=100):
@@ -96,6 +94,13 @@ def fetch_hot_boards():
     return matched
 
 
+def _normalize_title_key(title):
+    """去掉媒体后缀和标点，用于更精准地去重同主题搬运稿"""
+    core = SOURCE_SUFFIX_RE.sub("", title or "").strip()
+    core = DEDUP_NOISE_RE.sub("", core)
+    return core[:16]
+
+
 def _collect_from_feeds(feeds, cutoff_time, beijing_tz, seen_titles, max_per_feed, remaining):
     results = []
     for source_name, url in feeds.items():
@@ -103,11 +108,8 @@ def _collect_from_feeds(feeds, cutoff_time, beijing_tz, seen_titles, max_per_fee
             break
         try:
             feed = feedparser.parse(url, agent=USER_AGENT)
-            count = 0
+            candidates = []
             for entry in feed.entries:
-                if count >= max_per_feed or len(results) >= remaining:
-                    break
-
                 published_parsed = entry.get("published_parsed")
                 if not published_parsed:
                     continue
@@ -118,12 +120,34 @@ def _collect_from_feeds(feeds, cutoff_time, beijing_tz, seen_titles, max_per_fee
                 if pub_dt < cutoff_time:
                     continue
 
+                # 过滤新浪评论区碎片噪音，避免挤占有效新闻名额
+                source_obj = entry.get("source")
+                source_href = ""
+                if isinstance(source_obj, dict):
+                    source_href = (source_obj.get("href") or "").lower()
+                if "comment5.news.sina.com.cn" in source_href:
+                    continue
+
                 title = WHITESPACE_RE.sub(" ", entry.get("title", "无标题")).strip()
                 if "丁禹兮" not in title:
                     continue
 
-                norm_title = title[:20]
-                if norm_title in seen_titles:
+                core_title = SOURCE_SUFFIX_RE.sub("", title).strip()
+                if len(core_title) < 6:
+                    continue
+
+                candidates.append((pub_dt, title, entry))
+
+            # 关键：Google News RSS 默认按相关性排序，必须先按发布时间倒序（最新优先），防止旧八卦挤掉刚发的新官宣
+            candidates.sort(key=lambda x: x[0], reverse=True)
+
+            count = 0
+            for pub_dt, title, entry in candidates:
+                if count >= max_per_feed or len(results) >= remaining:
+                    break
+
+                norm_title = _normalize_title_key(title)
+                if not norm_title or norm_title in seen_titles:
                     continue
                 seen_titles.add(norm_title)
 
@@ -140,8 +164,8 @@ def _collect_from_feeds(feeds, cutoff_time, beijing_tz, seen_titles, max_per_fee
     return results
 
 
-def fetch_recent_updates(hours=24, max_per_feed=15, max_total_posts=35):
-    """以中国国内信源为主抓取过去 24 小时丁禹兮动态，仅在国内信源不足时才用外网补充"""
+def fetch_recent_updates(hours=24, max_per_feed=20, max_total_posts=50):
+    """以中国国内信源与实时热榜为主抓取过去 24 小时丁禹兮动态（按最新时间优先）"""
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
     beijing_tz = timezone(timedelta(hours=8))
     collected = []
@@ -151,7 +175,7 @@ def fetch_recent_updates(hours=24, max_per_feed=15, max_total_posts=35):
     hot_items = fetch_hot_boards()
     collected.extend(hot_items)
 
-    # 2. 国内主流娱乐媒体 + 官媒
+    # 2. 国内主流娱乐媒体 + 官宣行程/公益 + 中文全网实时动态 + 官媒
     domestic_items = _collect_from_feeds(
         DOMESTIC_FEEDS,
         cutoff_time,
@@ -162,22 +186,9 @@ def fetch_recent_updates(hours=24, max_per_feed=15, max_total_posts=35):
     )
     collected.extend(domestic_items)
 
-    # 3. 仅当国内信源总数不足 8 条时，才启用全网/外网补充
-    supplement_items = []
-    if len(collected) < 8:
-        supplement_items = _collect_from_feeds(
-            SUPPLEMENT_FEEDS,
-            cutoff_time,
-            beijing_tz,
-            seen_titles,
-            max_per_feed=10,
-            remaining=max_total_posts - len(collected),
-        )
-        collected.extend(supplement_items)
-
     print(
         f"共抓取丁禹兮 24 小时内动态 {len(collected)} 条"
-        f"（国内热榜 {len(hot_items)} 条，国内媒体 {len(domestic_items)} 条，补充源 {len(supplement_items)} 条）"
+        f"（国内热榜 {len(hot_items)} 条，国内媒体与实时动态 {len(domestic_items)} 条）"
     )
     return "\n".join(collected)
 
@@ -210,7 +221,7 @@ def summarize_with_ai(raw_updates):
 2. **严格保鲜与净化**：只保留过去 24 小时内的新鲜动态；过滤恶意黑稿、造谣引战、低质营销号水文和重复报道（同一件事合并为一条）。
 3. **纯净输出（禁止元注释）**：直接输出正式日报，严禁写任何“说明：已剔除…”、“注：共XX条，未凑数”等奇怪的说明文字。
 4. **按三大板块输出**（使用 `## 一、...` 标题和有序列表 `1. `，每条格式为 `1. [MM-DD HH:MM] **核心动态**：用 1-2 句轻快清晰的语言讲明重点 [查看原文](完整链接)`）：
-   - `## 一、今日热搜与重磅官宣`（微博/抖音/头条/百度热搜、新剧官宣、品牌代言、杂志大片、盛典活动等；若今日无热搜可略过该板块）
+   - `## 一、今日热搜与重磅官宣`（优先收录微博/抖音/头条/百度热搜、官方机构/公益/国际活动合作、新剧官宣、品牌代言、杂志大片、盛典与重要行程；若今日无此类重磅动态可略过该板块）
    - `## 二、影视综艺与日常营业`（新剧进展、路透、综艺片段、采访、直播、工作室营业、圈内互动等）
    - `## 三、今日追星小贴士`（1-2 句温馨小结，如果有即将到来的播出/直播/活动行程重点提醒一下）"""
 
