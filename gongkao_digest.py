@@ -87,6 +87,53 @@ JIANGSU_HRSS_PAGES = [
     ("兴化市政府", "https://www.xinghua.gov.cn/"),
     ("靖江市政府", "https://www.jingjiang.gov.cn/"),
     ("泰兴市政府", "https://www.taixing.gov.cn/"),
+    # 江苏 46 个已实测直通的市辖区与县政府官网（覆盖全95区县市中的直连部分，其余33个走定向RSS兜底）
+    ("南京秦淮区", "https://www.njqh.gov.cn/"),
+    ("南京建邺区", "https://www.njjy.gov.cn/"),
+    ("南京鼓楼区", "https://www.njgl.gov.cn/"),
+    ("南京栖霞区", "https://www.njqxq.gov.cn/"),
+    ("南京雨花台区", "https://www.njyh.gov.cn/"),
+    ("南京高淳区", "https://www.njgc.gov.cn/"),
+    ("无锡锡山区", "https://www.jsxishan.gov.cn/"),
+    ("无锡惠山区", "https://www.huishan.gov.cn/"),
+    ("无锡滨湖区", "https://www.wxbh.gov.cn/"),
+    ("无锡梁溪区", "https://www.wxlx.gov.cn/"),
+    ("无锡新吴区", "https://www.wnd.gov.cn/"),
+    ("徐州贾汪区", "https://www.xzjw.gov.cn/"),
+    ("常州钟楼区", "https://www.zhonglou.gov.cn/"),
+    ("常州新北区", "https://www.cznd.gov.cn/"),
+    ("常州武进区", "https://www.wj.gov.cn/"),
+    ("常州金坛区", "https://www.jintan.gov.cn/"),
+    ("苏州相城区", "https://www.szxc.gov.cn/"),
+    ("苏州姑苏区", "https://www.gusu.gov.cn/"),
+    ("苏州吴江区", "https://www.wujiang.gov.cn/"),
+    ("南通崇川区", "https://www.chongchuan.gov.cn/"),
+    ("南通海门区", "https://www.haimen.gov.cn/"),
+    ("南通如东县", "https://www.rudong.gov.cn/"),
+    ("连云港赣榆区", "https://www.ganyu.gov.cn/"),
+    ("连云港灌南县", "https://www.guannan.gov.cn/"),
+    ("淮安淮安区", "https://www.zghaq.gov.cn/"),
+    ("淮安洪泽区", "https://www.hongze.gov.cn/"),
+    ("淮安涟水县", "https://www.lianshui.gov.cn/"),
+    ("淮安盱眙县", "https://www.xuyi.gov.cn/"),
+    ("淮安金湖县", "https://www.jinhu.gov.cn/"),
+    ("盐城亭湖区", "https://www.tinghu.gov.cn/"),
+    ("盐城盐都区", "https://www.yandu.gov.cn/"),
+    ("盐城大丰区", "https://www.dafeng.gov.cn/"),
+    ("盐城响水县", "https://www.xiangshui.gov.cn/"),
+    ("盐城滨海县", "https://www.binhai.gov.cn/"),
+    ("盐城阜宁县", "https://www.funing.gov.cn/"),
+    ("盐城射阳县", "https://www.sheyang.gov.cn/"),
+    ("盐城建湖县", "https://www.jianhu.gov.cn/"),
+    ("扬州邗江区", "https://www.hj.gov.cn/"),
+    ("镇江京口区", "https://www.jingkou.gov.cn/"),
+    ("镇江润州区", "https://www.runzhou.gov.cn/"),
+    ("镇江丹徒区", "https://www.dantu.gov.cn/"),
+    ("泰州海陵区", "https://www.tzhl.gov.cn/"),
+    ("泰州姜堰区", "https://www.jiangyan.gov.cn/"),
+    ("宿迁宿豫区", "https://www.suyu.gov.cn/"),
+    ("宿迁沭阳县", "https://www.shuyang.gov.cn/"),
+    ("宿迁泗阳县", "https://www.siyang.gov.cn/"),
 ]
 
 JIANGSU_HRSS_RSS_FEEDS = {
@@ -128,6 +175,16 @@ JIANGSU_HRSS_RSS_FEEDS = {
     "其余5县级市官网招考兜底": (
         "https://news.google.com/rss/search?"
         f"q={urllib.parse.quote('(site:qidong.gov.cn OR site:gaoyou.gov.cn OR site:dongtai.gov.cn OR site:xy.gov.cn OR site:pz.gov.cn) (公开招聘 OR 招聘公告 OR 事业单位 OR 国企 OR 招录) when:3d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "苏南其余区县国企与招考兜底": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('(玄武区 OR 浦口区 OR 江宁区 OR 六合区 OR 溧水区 OR 天宁区 OR 虎丘区 OR 苏州高新区 OR 吴中区) (国企 OR 城投 OR 国控 OR 交投 OR 国资 OR 公开招聘 OR 事业单位) when:2d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "苏中苏北其余区县国企与招考兜底": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('(徐州鼓楼区 OR 云龙区 OR 泉山区 OR 铜山区 OR 丰县 OR 沛县 OR 睢宁县 OR 南通通州区 OR 连云区 OR 海州区 OR 东海县 OR 灌云县 OR 淮阴区 OR 清江浦区 OR 广陵区 OR 江都区 OR 宝应县 OR 高港区 OR 宿城区 OR 泗洪县) (国企 OR 城投 OR 国控 OR 交投 OR 国资 OR 公开招聘 OR 事业单位) when:2d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
 }
@@ -386,14 +443,14 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
     ok_bureaus = []
     skipped_bureaus = []
 
-    # 1. 并发直连巡检江苏省/13市人社 + 省市国资委 + 16个县级市政府官网（8线程约6-8秒完成）
+    # 1. 并发直连巡检江苏省/13市人社 + 省市国资委 + 62个已验证直通的县级市/区县政府官网（16线程约8-12秒完成）
     def _patrol_one(item):
         bureau_name, base_url = item
         try:
             raw = _fetch_gov_html(
                 base_url,
                 headers={**headers, "Referer": base_url},
-                timeout=7,
+                timeout=6,
                 ssl_ctx=ssl_ctx,
                 proxy_url=proxy_url,
             )
@@ -443,7 +500,7 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
         except Exception as e:
             return bureau_name, False, [], e
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
         for bureau_name, ok, local_hits, err in executor.map(_patrol_one, JIANGSU_HRSS_PAGES):
             if ok:
                 ok_bureaus.append(bureau_name)
@@ -523,8 +580,8 @@ def fetch_recent_news(hours=24, max_per_feed=15, max_domestic_posts=120):
     # 2. 江苏五大官媒/政府官网 + 新华网科技直采（纯国内直连 URL）
     direct_pages = fetch_direct_official_pages(seen_titles, max_per_site=15, max_total=80)
 
-    # 3. 中央人社、江苏省/13市人社局及江苏地方国资委招考招聘专项巡检（近 48 小时）
-    hrss_notices = fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=45)
+    # 3. 中央人社、江苏省/13市人社局、国资委及全95区县市招考/国企招聘专项巡检（近 48 小时）
+    hrss_notices = fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=60)
 
     # 4. 国内高密度热榜与要闻汇总：每日 60 秒 + 微博热搜 + 百度热搜
     daily_60s = fetch_60s_daily()
