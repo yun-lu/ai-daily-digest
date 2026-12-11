@@ -938,6 +938,13 @@ def _render_table(table_lines, accent_color):
     )
 
 
+POSTER_FULL_SECTION_KWS = ("速记", "素材", "申论", "考点", "风向", "贴士", "趋势", "建议")
+
+
+def _is_poster_full_section(heading_text):
+    return any(kw in (heading_text or "") for kw in POSTER_FULL_SECTION_KWS)
+
+
 def render_markdown_to_html(
     md_text,
     title,
@@ -954,6 +961,7 @@ def render_markdown_to_html(
     blocks = []
     global_idx = 0
     skipped_cover_quote = False
+    skip_section = False
     i = 0
 
     while i < len(lines):
@@ -965,9 +973,10 @@ def render_markdown_to_html(
             continue
 
         if re.fullmatch(r"[-*_]{3,}", stripped):
-            blocks.append(
-                '<hr style="border:none;border-top:1px solid #e2e8f0;margin:18px 0;">'
-            )
+            if not skip_section:
+                blocks.append(
+                    '<hr style="border:none;border-top:1px solid #e2e8f0;margin:18px 0;">'
+                )
             i += 1
             continue
 
@@ -988,6 +997,8 @@ def render_markdown_to_html(
             if has_poster and not skipped_cover_quote:
                 skipped_cover_quote = True
                 continue
+            if skip_section:
+                continue
             quote_html = "<br>".join(
                 _format_inline_md(ql, accent_color) for ql in quote_lines if ql
             )
@@ -1003,7 +1014,13 @@ def render_markdown_to_html(
         cn_h_match = re.match(r"^([一二三四五六七八九十]+、.+)$", stripped)
         if h_match:
             level = len(h_match.group(1))
-            text = _format_inline_md(h_match.group(2).strip(), accent_color)
+            raw_heading = h_match.group(2).strip()
+            # 顶部高清长图已完整展示的纯总结/背诵/素材类板块，下方正文不再重复渲染
+            skip_section = bool(has_poster and _is_poster_full_section(raw_heading))
+            if skip_section:
+                i += 1
+                continue
+            text = _format_inline_md(raw_heading, accent_color)
             if level == 1:
                 blocks.append(
                     f'<h2 style="margin:20px 0 12px 0;font-size:18px;font-weight:700;'
@@ -1024,7 +1041,12 @@ def render_markdown_to_html(
             i += 1
             continue
         if cn_h_match:
-            text = _format_inline_md(cn_h_match.group(1).strip(), accent_color)
+            raw_heading = cn_h_match.group(1).strip()
+            skip_section = bool(has_poster and _is_poster_full_section(raw_heading))
+            if skip_section:
+                i += 1
+                continue
+            text = _format_inline_md(raw_heading, accent_color)
             blocks.append(
                 f'<h3 style="margin:22px 0 12px 0;padding:9px 14px;font-size:16px;'
                 f'font-weight:800;color:{accent_color};background-color:#f8fafc;'
@@ -1065,19 +1087,22 @@ def render_markdown_to_html(
                         i += 1
                     else:
                         break
-                items_html.append(
-                    f'<div style="padding:11px 14px;margin-bottom:9px;background-color:#ffffff;'
-                    f'border:1px solid #e2e8f0;border-radius:10px;font-size:14px;'
-                    f'line-height:1.68;color:#1e293b;">'
-                    f'{badge}<span>{_format_inline_md(body_text, accent_color)}</span></div>'
-                )
-            blocks.append("".join(items_html))
+                if not skip_section:
+                    items_html.append(
+                        f'<div style="padding:11px 14px;margin-bottom:9px;background-color:#ffffff;'
+                        f'border:1px solid #e2e8f0;border-radius:10px;font-size:14px;'
+                        f'line-height:1.68;color:#1e293b;">'
+                        f'{badge}<span>{_format_inline_md(body_text, accent_color)}</span></div>'
+                    )
+            if items_html:
+                blocks.append("".join(items_html))
             continue
 
-        blocks.append(
-            f'<p style="margin:0 0 12px 0;font-size:14px;line-height:1.7;color:#334155;">'
-            f'{_format_inline_md(stripped, accent_color)}</p>'
-        )
+        if not skip_section:
+            blocks.append(
+                f'<p style="margin:0 0 12px 0;font-size:14px;line-height:1.7;color:#334155;">'
+                f'{_format_inline_md(stripped, accent_color)}</p>'
+            )
         i += 1
 
     caption_text = (
