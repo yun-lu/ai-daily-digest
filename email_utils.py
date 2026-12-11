@@ -92,14 +92,14 @@ def _strip_md_for_toc(text, keep_full=False):
     if keep_full:
         return t
 
-    # 新闻类条目：优先取冒号前的核心标题（跳过仅含【短标签】的情况）；否则取第一句
-    m = re.match(r"^([^：:。！？!?]{6,42})[：:]", t)
+    # 新闻类条目：优先取冒号前的完整核心标题（75 字内不截断，确保 2 行内完整显示）；否则取第一句
+    m = re.match(r"^([^：:。！？!?]{6,75})[：:]", t)
     if m and not re.fullmatch(r"【[^】]+】", m.group(1).strip()):
         return m.group(1).strip()
     first_sentence = re.split(r"[。！？!?]", t)[0].strip()
-    if len(first_sentence) > 38:
-        return first_sentence[:37].rstrip("，、；：") + "…"
-    return first_sentence or t[:36]
+    if len(first_sentence) > 68:
+        return first_sentence[:67].rstrip("，、；：") + "…"
+    return first_sentence or t[:66]
 
 
 def parse_digest_structure(md_text):

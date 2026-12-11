@@ -3,6 +3,7 @@ import html
 import json
 import os
 import re
+import ssl
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -36,7 +37,42 @@ DIRECT_NEWS_PAGES = [
     ("新华网-科技重器", "http://www.news.cn/tech/"),
 ]
 
-# 3. 辅助兜底源（Google News 仅在国内直采条数不足时少量补充，不喧宾夺主）
+# 3. 江苏省人社厅及13个设区市人社局官网专项巡检（公务员/事业编招考公告）
+JIANGSU_HRSS_PAGES = [
+    ("江苏省人社厅", "https://jshrss.jiangsu.gov.cn/"),
+    ("南京市人社局", "https://rsj.nanjing.gov.cn/"),
+    ("无锡市人社局", "https://hrss.wuxi.gov.cn/"),
+    ("徐州市人社局", "https://hrss.xz.gov.cn/"),
+    ("常州市人社局", "https://rsj.changzhou.gov.cn/"),
+    ("苏州市人社局", "https://hrss.suzhou.gov.cn/"),
+    ("南通市人社局", "https://rsj.nantong.gov.cn/"),
+    ("连云港市人社局", "https://rsj.lyg.gov.cn/"),
+    ("淮安市人社局", "https://rsj.huaian.gov.cn/"),
+    ("盐城市人社局", "https://jsychrss.yancheng.gov.cn/"),
+    ("扬州市人社局", "https://hrss.yangzhou.gov.cn/"),
+    ("镇江市人社局", "https://hrss.zhenjiang.gov.cn/"),
+    ("泰州市人社局", "https://rsj.taizhou.gov.cn/"),
+    ("宿迁市人社局", "https://rsj.suqian.gov.cn/"),
+]
+
+JIANGSU_HRSS_RSS_FEEDS = {
+    "江苏人社厅及苏南人社局招考": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('(site:jshrss.jiangsu.gov.cn OR site:rsj.nanjing.gov.cn OR site:hrss.wuxi.gov.cn OR site:hrss.suzhou.gov.cn OR site:rsj.changzhou.gov.cn OR site:hrss.zhenjiang.gov.cn) (公务员 OR 事业单位 OR 公开招聘 OR 招录 OR 笔试 OR 面试 OR 拟聘用 OR 资格复审) when:2d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "苏中苏北人社局招考": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('(site:rsj.nantong.gov.cn OR site:hrss.yangzhou.gov.cn OR site:rsj.taizhou.gov.cn OR site:hrss.xz.gov.cn OR site:rsj.lyg.gov.cn OR site:rsj.huaian.gov.cn OR site:jsychrss.yancheng.gov.cn OR site:rsj.suqian.gov.cn) (公务员 OR 事业单位 OR 公开招聘 OR 招录 OR 笔试 OR 面试 OR 拟聘用 OR 资格复审) when:2d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+}
+
+EXAM_NOTICE_RE = re.compile(
+    r"(公务员|事业单位|事业编|公开招聘|招录|选调生|笔试|面试|资格复审|拟聘用|拟录用|人事考试|体检|考察|三支一扶)"
+)
+
+# 4. 辅助兜底源（Google News 仅在国内直采条数不足时少量补充，不喧宾夺主）
 AUXILIARY_RSS_FEEDS = {
     "半月谈/求是/光明网(辅助)": (
         "https://news.google.com/rss/search?"
@@ -241,8 +277,119 @@ def fetch_direct_official_pages(seen_titles, max_per_site=15, max_total=80):
     return results
 
 
+def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=30):
+    """专项巡检江苏省人社厅及13个设区市人社局官网，抓取近 48 小时公务员/事业编招考更新"""
+    beijing_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    valid_dates = set()
+    for delta in (0, 1):
+        d = beijing_now - timedelta(days=delta)
+        for fmt in ("%Y%m%d", "%Y/%m%d", "%Y/%m/%d", "%Y-%m-%d"):
+            valid_dates.add(d.strftime(fmt))
+        valid_dates.add(f"{d.year}/{d.month}/{d.day}")
+
+    results = []
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        )
+    }
+    # 部分地市级政府官网使用国内自签或中间证书链，公开只读抓取时放宽校验避免误报失败
+    ssl_ctx = ssl._create_unverified_context()
+
+    # 1. 直连巡检江苏省人社厅 + 13市人社局官网
+    for bureau_name, base_url in JIANGSU_HRSS_PAGES:
+        if len(results) >= max_total:
+            break
+        try:
+            req = urllib.request.Request(base_url, headers=headers)
+            raw = urllib.request.urlopen(req, timeout=6, context=ssl_ctx).read()
+            page_html = raw.decode("utf-8", errors="ignore")
+            if "人社" not in page_html and "人事" not in page_html and "招聘" not in page_html:
+                page_html = raw.decode("gb18030", errors="ignore")
+
+            count = 0
+            for a_tag, raw_inner in re.findall(r"(<a\b[^>]+>)([^<]{4,100})</a>", page_html):
+                if count >= max_per_site or len(results) >= max_total:
+                    break
+                href_m = re.search(r'href="([^"]+)"', a_tag)
+                if not href_m:
+                    continue
+                href = href_m.group(1).strip()
+                if not href or href.startswith(("javascript:", "#")):
+                    continue
+
+                full_url = urllib.parse.urljoin(base_url, href)
+                if not any(d in full_url for d in valid_dates):
+                    continue
+
+                # 优先取完整 title 属性，避免官网首页截断的锚文本
+                title_m = re.search(r'title="([^"]{6,120})"', a_tag)
+                raw_title = title_m.group(1) if title_m else raw_inner
+                title = html.unescape(WHITESPACE_RE.sub(" ", raw_title)).strip()
+                if len(title) < 8 or not EXAM_NOTICE_RE.search(title):
+                    continue
+
+                norm_title = title[:22]
+                if norm_title in seen_titles:
+                    continue
+                seen_titles.add(norm_title)
+
+                date_tag = beijing_now.strftime("%m-%d")
+                yest = beijing_now - timedelta(days=1)
+                if (
+                    yest.strftime("%Y%m%d") in full_url
+                    or yest.strftime("%Y/%m/%d") in full_url
+                    or yest.strftime("%Y-%m-%d") in full_url
+                ):
+                    date_tag = yest.strftime("%m-%d")
+
+                results.append(f"- [人社局招考|{bureau_name}|{date_tag}] {title} | {full_url}")
+                count += 1
+        except Exception as e:
+            print(f"巡检 {bureau_name} 跳过: {e}")
+
+    # 2. 结合人社局官网定向 RSS 兜底（覆盖前端动态渲染的省厅/地市人社栏目）
+    cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
+    beijing_tz = timezone(timedelta(hours=8))
+    for source_name, url in JIANGSU_HRSS_RSS_FEEDS.items():
+        if len(results) >= max_total:
+            break
+        try:
+            feed = feedparser.parse(url, agent=USER_AGENT)
+            count = 0
+            for entry in feed.entries:
+                if count >= 10 or len(results) >= max_total:
+                    break
+                published_parsed = entry.get("published_parsed")
+                if not published_parsed:
+                    continue
+                pub_dt = datetime.fromtimestamp(
+                    calendar.timegm(published_parsed), tz=timezone.utc
+                )
+                if pub_dt < cutoff_time:
+                    continue
+
+                title = WHITESPACE_RE.sub(" ", entry.get("title", "")).strip()
+                if len(title) < 8 or not EXAM_NOTICE_RE.search(title):
+                    continue
+                norm_title = title[:22]
+                if norm_title in seen_titles:
+                    continue
+                seen_titles.add(norm_title)
+
+                pub_bj = pub_dt.astimezone(beijing_tz).strftime("%m-%d %H:%M")
+                link = entry.get("link", "")
+                results.append(f"- [人社局招考|{source_name}|{pub_bj}] {title} | {link}")
+                count += 1
+        except Exception as e:
+            print(f"巡检 {source_name} 跳过: {e}")
+
+    return results
+
+
 def fetch_recent_news(hours=24, max_per_feed=15, max_domestic_posts=120):
-    """以中国国内官媒直连信源为主全面抓取过去 24 小时考公时政，Google/国际信源仅作少量辅助"""
+    """以中国国内官媒直连信源为主全面抓取过去 24 小时考公时政，并专项巡检江苏省及13市人社局招考动态"""
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
     beijing_tz = timezone(timedelta(hours=8))
     seen_titles = set()
@@ -260,12 +407,15 @@ def fetch_recent_news(hours=24, max_per_feed=15, max_domestic_posts=120):
     # 2. 江苏五大官媒/政府官网 + 新华网科技直采（纯国内直连 URL）
     direct_pages = fetch_direct_official_pages(seen_titles, max_per_site=15, max_total=80)
 
-    # 3. 国内高密度热榜与要闻汇总：每日 60 秒 + 微博热搜 + 百度热搜
+    # 3. 江苏省人社厅及13市人社局公务员/事业编招考专项巡检（近 48 小时）
+    hrss_notices = fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=30)
+
+    # 4. 国内高密度热榜与要闻汇总：每日 60 秒 + 微博热搜 + 百度热搜
     daily_60s = fetch_60s_daily()
     weibo_hot = fetch_weibo_hot(limit=15)
     baidu_hot = fetch_baidu_hot(limit=15)
 
-    # 4. 理论评论与涉华国际仅作少量辅助（最多各 3 条）
+    # 5. 理论评论与涉华国际仅作少量辅助（最多各 3 条）
     aux_rss = _collect_rss(
         AUXILIARY_RSS_FEEDS,
         cutoff_time,
@@ -278,10 +428,16 @@ def fetch_recent_news(hours=24, max_per_feed=15, max_domestic_posts=120):
     collected = domestic_rss + direct_pages + daily_60s + weibo_hot + baidu_hot + aux_rss
     print(
         f"共抓取全国官媒 RSS {len(domestic_rss)} 条，江苏及科技官媒直采 {len(direct_pages)} 条，"
-        f"每日60秒 {len(daily_60s)} 条，微博热搜 {len(weibo_hot)} 条，"
-        f"百度热搜 {len(baidu_hot)} 条，辅助源 {len(aux_rss)} 条"
+        f"江苏人社局招考巡检 {len(hrss_notices)} 条，每日60秒 {len(daily_60s)} 条，"
+        f"微博热搜 {len(weibo_hot)} 条，百度热搜 {len(baidu_hot)} 条，辅助源 {len(aux_rss)} 条"
     )
-    return "\n".join(collected)
+
+    hrss_block = (
+        "\n".join(hrss_notices)
+        if hrss_notices
+        else "（本次巡检近48小时暂未发现新增公务员/事业编招考公告）"
+    )
+    return "\n".join(collected) + "\n\n=== 江苏省及各市人社局招考专项巡检结果 ===\n" + hrss_block
 
 
 def summarize_with_ai(raw_news):
@@ -300,23 +456,28 @@ def summarize_with_ai(raw_news):
     )
 
     prompt = f"""你是一位拥有 15 年命题研究经验的中国公务员考试（国考）与江苏省公务员考试（苏考）/江苏事业单位考试（公共基础知识）首席时政教研专家。当前北京时间是 {beijing_now}。
-以下是过去 24 小时内抓取到的中国国内权威官媒（人民网/中新网/新华网）、江苏五大官方媒体、政务动态与热搜要闻（均附带来源与北京时间）：
+以下是过去 24 小时内抓取到的中国国内权威官媒（人民网/中新网/新华网）、江苏五大官方媒体、政务动态、热搜要闻，以及**江苏省人社厅及各设区市人社局官网招考专项巡检结果**：
 
 {raw_news}
 
 请严格按照**公考命题标准**，整理成一份**信息全面、考点精准、适合备考积累与核查**的【公考时政日报】（使用标准 Markdown 排版）：
-1. **开头速读提示（必须输出）**：第一行必须以 `> 速读提示：` 开头，用 2-3 句话点出今天全国与江苏最可能进考卷的 3 个核心命题热点。
+1. **开头速读提示（必须输出）**：第一行必须以 `> 速读提示：` 开头，用 2-3 句话点出今天全国与江苏最可能进考卷的 3 个核心命题热点（若有人社局新招考公告也顺带提醒）。
 2. **严格按公考标准筛选（宁缺非考点，全面留真考点）**：
-   - **必留高价值考点**：中央重大会议与高层讲话/重要文章、国务院及各部委新出台的政策/条例/法律法规、宏观经济与民生关键数据、大国重器与“首台/首套/首次/全球最大”科技突破、重要多边/元首外交、江苏省委省政府部署、长三角一体化、江苏新质生产力与招考动态。
+   - **必留高价值考点**：中央重大会议与高层讲话/重要文章、国务院及各部委新出台的政策/条例/法律法规、宏观经济与民生关键数据、大国重器与“首台/首套/首次/全球最大”科技突破、重要多边/元首外交、江苏省委省政府部署、长三角一体化、江苏新质生产力、以及江苏省和各市人社局发布的公务员/事业编招考公告。
    - **坚决剔除无关噪音**：普通地方文旅宣传、一般性治安案件/事故、娱乐八卦、纯商业促销、与华无关的国外花边新闻；同类新闻合并去重，优先保留国内官媒直连原文链接。
-3. **条目统一考公化写法**：每条严格采用 `1. [MM-DD HH:MM] **[考向标签] 核心事件/文件全称**：用 1-2 句精炼的考点化语言概括（准确写出发布主体、法规/文件全称、关键数字与核心提法） [查看原文](完整链接)`。考向标签从 `[政治理论]` `[政策法规]` `[科技常识]` `[经济民生]` `[大国外交]` `[江苏考情]` 中选用。
+3. **条目统一考公化写法**：
+   - 每条严格采用 `1. [MM-DD HH:MM] **[考向标签] 核心事件/文件全称**：用 1-2 句精炼的考点化语言概括（准确写出发布主体、法规/文件全称、关键数字与核心提法） [查看原文](完整链接)`。
+   - **考向标签规则（非常重要）**：标签必须精准反映该条新闻的**具体考点领域**，从 `[政治理论]` `[政策法规]` `[经济民生]` `[科技常识]` `[社会治理]` `[大国外交]` `[文化教育]` 中选用（第四板块招考公告用 `[公务员招录]` `[事业编招聘]` `[选调/三支一扶]`）。
+   - **严禁在江苏板块每条前面写 `[江苏考情]`**！“江苏考情分析”是你用来筛选素材的内在标准，不要把 `[江苏考情]` 当成标签印在条目前面，江苏板块同样必须按内容标注 `[政策法规]` `[经济民生]` `[科技常识]` `[社会治理]` `[政治理论]` 等具体标签，让读者一眼抓住重点。
+   - **标题完整清晰**：核心事件/文件全称必须完整明确（约 12-35 字），严禁出现只有三四个字（如“江苏公安”）的残缺标题。
 4. **纯净输出（严禁任何元注释）**：直接输出正式日报，绝对不要写任何“说明：已剔除…”、“注：共XX条，未凑数”等自言自语。
-5. **全面覆盖五大备考板块**：
+5. **全面覆盖六大备考板块**：
    - `## 一、中央高层与政策法规`（精选 10-14 条：重大会议、领导人重要活动与讲话、国务院及部委新政、重要法律法规与条例）
    - `## 二、经济民生、科技重器与大国外交`（精选 10-14 条：宏观经济数据与产业政策、重大科技首创与工程突破、教育医疗养老民生新规、重要涉华外交与国际合作）
-   - `## 三、江苏公考与事业编专项热点`（精选 12-16 条：江苏省委省政府部署、江苏经济大省挑大梁与新质生产力、长三角一体化、江苏地方法规与民生实事、江苏公务员/事业编招考动态）
-   - `## 四、行测常识 & 公基必背考点速记`（提炼 6-8 条可直接背诵的高频考点，格式为 `1. **【考点类别】**：一句话精准记忆点（含全称/数字/首创亮点）`）
-   - `## 五、申论规范表达 & 写作素材库`（提炼 3 条可直接写入申论大作文或对策题的规范表述，格式为 `1. **【适用主题】**：规范金句表述 + 今日对应案例支撑`）"""
+   - `## 三、江苏公考与事业编专项热点`（精选 12-16 条：江苏省委省政府部署、江苏经济大省挑大梁与新质生产力、长三角一体化、江苏地方法规与民生实事；每条必须使用 `[政策法规]` `[经济民生]` `[科技常识]` `[社会治理]` 等具体考向标签，禁止写 `[江苏考情]`）
+   - `## 四、江苏省及各市人社局招考更新`（专门汇总「江苏省及各市人社局招考专项巡检结果」中与公务员招录、事业单位公开招聘、选调生、三支一扶、笔试/面试/资格复审/拟聘用公示相关的最新公告，标明地市与考种标签并附官方原文链接；若今日巡检确无新增招考公告，则仅输出一行：`1. 今日江苏省及各设区市人社局官网暂无新增公务员/事业编招考公告更新。`）
+   - `## 五、行测常识 & 公基必背考点速记`（提炼 6-8 条可直接背诵的高频考点，格式为 `1. **【考点类别】**：一句话精准记忆点（含全称/数字/首创亮点）`）
+   - `## 六、申论规范表达 & 写作素材库`（提炼 3 条可直接写入申论大作文或对策题的规范表述，格式为 `1. **【适用主题】**：规范金句表述 + 今日对应案例支撑`）"""
 
     return call_llm_with_thinking(
         client=client,
