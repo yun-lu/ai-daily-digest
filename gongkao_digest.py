@@ -52,7 +52,7 @@ JIANGSU_HRSS_PAGES = [
     ("扬州市人社局", "https://hrss.yangzhou.gov.cn/"),
     ("镇江市人社局", "https://hrss.zhenjiang.gov.cn/"),
     ("泰州市人社局", "https://rsj.taizhou.gov.cn/"),
-    ("宿迁市人社局", "https://rsj.suqian.gov.cn/"),
+    ("宿迁市人社局", "https://sqhrss.suqian.gov.cn/"),
 ]
 
 JIANGSU_HRSS_RSS_FEEDS = {
@@ -63,7 +63,12 @@ JIANGSU_HRSS_RSS_FEEDS = {
     ),
     "苏中苏北人社局招考": (
         "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote('(site:rsj.nantong.gov.cn OR site:hrss.yangzhou.gov.cn OR site:rsj.taizhou.gov.cn OR site:hrss.xz.gov.cn OR site:rsj.lyg.gov.cn OR site:rsj.huaian.gov.cn OR site:jsychrss.yancheng.gov.cn OR site:rsj.suqian.gov.cn) (公务员 OR 事业单位 OR 公开招聘 OR 招录 OR 笔试 OR 面试 OR 拟聘用 OR 资格复审) when:2d')}"
+        f"q={urllib.parse.quote('(site:rsj.nantong.gov.cn OR site:hrss.yangzhou.gov.cn OR site:rsj.taizhou.gov.cn OR site:hrss.xz.gov.cn OR site:rsj.lyg.gov.cn OR site:rsj.huaian.gov.cn OR site:jsychrss.yancheng.gov.cn OR site:sqhrss.suqian.gov.cn) (公务员 OR 事业单位 OR 公开招聘 OR 招录 OR 笔试 OR 面试 OR 拟聘用 OR 资格复审) when:2d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "海外受限6市政府官网招考兜底": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('(site:xz.gov.cn OR site:nantong.gov.cn OR site:lyg.gov.cn OR site:yangzhou.gov.cn OR site:zhenjiang.gov.cn OR site:suqian.gov.cn) (公务员招录 OR 事业单位公开招聘 OR 事业编招聘 OR 选调生 OR 拟聘用人员) when:2d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
 }
@@ -292,18 +297,26 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-        )
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Cache-Control": "no-cache",
     }
     # 部分地市级政府官网使用国内自签或中间证书链，公开只读抓取时放宽校验避免误报失败
     ssl_ctx = ssl._create_unverified_context()
+    ok_bureaus = []
+    skipped_bureaus = []
 
     # 1. 直连巡检江苏省人社厅 + 13市人社局官网
     for bureau_name, base_url in JIANGSU_HRSS_PAGES:
         if len(results) >= max_total:
             break
         try:
-            req = urllib.request.Request(base_url, headers=headers)
+            req = urllib.request.Request(
+                base_url, headers={**headers, "Referer": base_url}
+            )
             raw = urllib.request.urlopen(req, timeout=6, context=ssl_ctx).read()
+            ok_bureaus.append(bureau_name)
             page_html = raw.decode("utf-8", errors="ignore")
             if "人社" not in page_html and "人事" not in page_html and "招聘" not in page_html:
                 page_html = raw.decode("gb18030", errors="ignore")
@@ -347,7 +360,14 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
                 results.append(f"- [人社局招考|{bureau_name}|{date_tag}] {title} | {full_url}")
                 count += 1
         except Exception as e:
-            print(f"巡检 {bureau_name} 跳过: {e}")
+            skipped_bureaus.append(bureau_name)
+            print(f"巡检 {bureau_name} 直连跳过（将走官网RSS兜底）: {e}")
+
+    print(
+        f"江苏人社官网直连巡检完成：共 {len(JIANGSU_HRSS_PAGES)} 个（省厅+13市），"
+        f"直连成功 {len(ok_bureaus)} 个（{'、'.join(ok_bureaus)}），"
+        f"直连跳过 {len(skipped_bureaus)} 个（{'、'.join(skipped_bureaus) if skipped_bureaus else '无'}）"
+    )
 
     # 2. 结合人社局官网定向 RSS 兜底（覆盖前端动态渲染的省厅/地市人社栏目）
     cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
