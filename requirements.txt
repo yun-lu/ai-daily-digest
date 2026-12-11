@@ -1,3 +1,5 @@
 feedparser
 openai
 playwright
+requests
+PySocks

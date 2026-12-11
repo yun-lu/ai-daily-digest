@@ -282,6 +282,27 @@ def fetch_direct_official_pages(seen_titles, max_per_site=15, max_total=80):
     return results
 
 
+def _fetch_gov_html(url, headers, timeout=8, ssl_ctx=None, proxy_url=""):
+    """抓取政务官网 HTML：若配置了国内代理（如 SSH SOCKS5 隧道）则优先走国内出口，否则直连"""
+    if proxy_url:
+        import requests
+        import urllib3
+
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        resp = requests.get(
+            url,
+            headers=headers,
+            timeout=timeout,
+            verify=False,
+            proxies={"http": proxy_url, "https": proxy_url},
+        )
+        resp.raise_for_status()
+        return resp.content
+
+    req = urllib.request.Request(url, headers=headers)
+    return urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx).read()
+
+
 def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=30):
     """专项巡检江苏省人社厅及13个设区市人社局官网，抓取近 48 小时公务员/事业编招考更新"""
     beijing_now = datetime.now(timezone.utc) + timedelta(hours=8)
@@ -304,6 +325,8 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
     }
     # 部分地市级政府官网使用国内自签或中间证书链，公开只读抓取时放宽校验避免误报失败
     ssl_ctx = ssl._create_unverified_context()
+    proxy_url = os.environ.get("CN_PROXY_URL", "").strip()
+    mode_label = "国内云服务器隧道" if proxy_url else "GitHub直连"
     ok_bureaus = []
     skipped_bureaus = []
 
@@ -312,10 +335,13 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
         if len(results) >= max_total:
             break
         try:
-            req = urllib.request.Request(
-                base_url, headers={**headers, "Referer": base_url}
+            raw = _fetch_gov_html(
+                base_url,
+                headers={**headers, "Referer": base_url},
+                timeout=8,
+                ssl_ctx=ssl_ctx,
+                proxy_url=proxy_url,
             )
-            raw = urllib.request.urlopen(req, timeout=6, context=ssl_ctx).read()
             ok_bureaus.append(bureau_name)
             page_html = raw.decode("utf-8", errors="ignore")
             if "人社" not in page_html and "人事" not in page_html and "招聘" not in page_html:
@@ -364,7 +390,7 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
             print(f"巡检 {bureau_name} 直连跳过（将走官网RSS兜底）: {e}")
 
     print(
-        f"江苏人社官网直连巡检完成：共 {len(JIANGSU_HRSS_PAGES)} 个（省厅+13市），"
+        f"江苏人社官网巡检完成（模式：{mode_label}）：共 {len(JIANGSU_HRSS_PAGES)} 个（省厅+13市），"
         f"直连成功 {len(ok_bureaus)} 个（{'、'.join(ok_bureaus)}），"
         f"直连跳过 {len(skipped_bureaus)} 个（{'、'.join(skipped_bureaus) if skipped_bureaus else '无'}）"
     )
