@@ -11,7 +11,13 @@ from datetime import datetime, timedelta, timezone
 import feedparser
 from openai import OpenAI
 
-from email_utils import call_llm_with_thinking, save_daily_archive, send_html_email
+from email_utils import (
+    call_llm_with_thinking,
+    fetch_url_bytes,
+    parse_feed_with_cn_fallback,
+    save_daily_archive,
+    send_html_email,
+)
 
 # 1. 第一/二优先级：中国国内主流媒体与中文实时资讯（新浪/网易/搜狐/腾讯/澎湃/中华网/官媒/微博）
 DOMESTIC_SITES = (
@@ -53,9 +59,10 @@ def clean_summary(raw_html, max_len=100):
 
 
 def fetch_json(url, timeout=8):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="ignore"))
+    raw = fetch_url_bytes(
+        url, headers={"User-Agent": USER_AGENT}, timeout=timeout, fallback_cn_proxy=True
+    )
+    return json.loads(raw.decode("utf-8", errors="ignore"))
 
 
 def fetch_hot_boards():
@@ -107,7 +114,7 @@ def _collect_from_feeds(feeds, cutoff_time, beijing_tz, seen_titles, max_per_fee
         if len(results) >= remaining:
             break
         try:
-            feed = feedparser.parse(url, agent=USER_AGENT)
+            feed = parse_feed_with_cn_fallback(url, user_agent=USER_AGENT)
             candidates = []
             for entry in feed.entries:
                 published_parsed = entry.get("published_parsed")

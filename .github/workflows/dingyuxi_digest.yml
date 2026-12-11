@@ -21,6 +21,32 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Start optional China SSH SOCKS5 tunnel
+        env:
+          CN_SSH_HOST: ${{ secrets.CN_SSH_HOST }}
+          CN_SSH_USER: ${{ secrets.CN_SSH_USER }}
+          CN_SSH_KEY: ${{ secrets.CN_SSH_KEY }}
+          CN_SSH_PORT: ${{ secrets.CN_SSH_PORT }}
+        run: |
+          if [ -n "$CN_SSH_HOST" ] && [ -n "$CN_SSH_USER" ] && [ -n "$CN_SSH_KEY" ]; then
+            PORT="${CN_SSH_PORT:-22}"
+            printf '%s\n' "$CN_SSH_KEY" > /tmp/cn_ssh_key.pem
+            chmod 600 /tmp/cn_ssh_key.pem
+            if ssh -i /tmp/cn_ssh_key.pem -p "$PORT" \
+                -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null \
+                -o ConnectTimeout=10 \
+                -o ServerAliveInterval=15 \
+                -o ExitOnForwardFailure=yes \
+                -f -N -D 127.0.0.1:10808 \
+                "${CN_SSH_USER}@${CN_SSH_HOST}"; then
+              echo "CN_PROXY_URL=socks5h://127.0.0.1:10808" >> "$GITHUB_ENV"
+              echo "国内云服务器 SSH 隧道已建立（国内热榜与官媒被拦截时自动走国内出口兜底）"
+            else
+              echo "国内云服务器 SSH 隧道连接失败，自动降级为 GitHub 直连"
+            fi
+          fi
+
       - name: Run Ding Yuxi digest and send email
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
@@ -32,6 +58,12 @@ jobs:
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
           DINGYUXI_EMAIL_RECEIVER: ${{ secrets.DINGYUXI_EMAIL_RECEIVER }}
         run: python dingyuxi_digest.py
+
+      - name: Cleanup SSH tunnel
+        if: always()
+        run: |
+          pkill -f "127.0.0.1:10808" || true
+          rm -f /tmp/cn_ssh_key.pem
 
       - name: Archive daily Ding Yuxi digest for weekly summary
         run: |

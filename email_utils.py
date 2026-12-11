@@ -2,7 +2,9 @@ import html
 import os
 import re
 import smtplib
+import ssl
 import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.header import Header
 from email.mime.image import MIMEImage
@@ -14,6 +16,122 @@ from pathlib import Path
 BEIJING_TZ = timezone(timedelta(hours=8))
 ARCHIVE_ROOT = Path(__file__).resolve().parent / "archive"
 WEEKDAYS_CN = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
+
+CN_DOMESTIC_DOMAINS = (
+    ".cn",
+    "jiqizhixin.com",
+    "qbitai.com",
+    "36kr.com",
+    "linux.do",
+    "60s.viki.moe",
+    "weibo.com",
+    "sina.com",
+    "sohu.com",
+    "163.com",
+    "qq.com",
+    "baidu.com",
+)
+
+
+def is_cn_domestic_url(url):
+    """判断 URL 是否为中国国内站点（仅国内源在被拦截时自动走国内云隧道，海外源始终直连）。"""
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    return any(host == d or host.endswith(d) or host.endswith("." + d.lstrip(".")) for d in CN_DOMESTIC_DOMAINS)
+
+
+def _fetch_via_proxy(url, headers, timeout, proxy_url):
+    import requests
+    import urllib3
+
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    resp = requests.get(
+        url,
+        headers=headers,
+        timeout=timeout,
+        verify=False,
+        proxies={"http": proxy_url, "https": proxy_url},
+    )
+    resp.raise_for_status()
+    return resp.content
+
+
+def fetch_url_bytes(
+    url,
+    headers=None,
+    timeout=10,
+    verify_ssl=True,
+    prefer_cn_proxy=False,
+    fallback_cn_proxy=True,
+):
+    """通用抓取辅助函数：支持国内云服务器 SOCKS5 隧道优先或拦截时自动兜底。"""
+    req_headers = headers or {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        )
+    }
+    cn_proxy = os.environ.get("CN_PROXY_URL", "").strip()
+    ssl_ctx = None if verify_ssl else ssl._create_unverified_context()
+
+    if prefer_cn_proxy and cn_proxy:
+        try:
+            return _fetch_via_proxy(url, req_headers, timeout, cn_proxy)
+        except Exception as proxy_err:
+            # 隧道异常时自动降级直连，避免单点故障
+            try:
+                req = urllib.request.Request(url, headers=req_headers)
+                return urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx).read()
+            except Exception:
+                raise proxy_err
+
+    try:
+        req = urllib.request.Request(url, headers=req_headers)
+        return urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx).read()
+    except Exception as direct_err:
+        if fallback_cn_proxy and cn_proxy and is_cn_domestic_url(url):
+            try:
+                content = _fetch_via_proxy(url, req_headers, timeout, cn_proxy)
+                print(f"[国内云隧道兜底成功] {url}")
+                return content
+            except Exception:
+                pass
+        raise direct_err
+
+
+def parse_feed_with_cn_fallback(url, user_agent="Mozilla/5.0", timeout=10):
+    """解析 RSS/Atom：直连失败或空结果且属于国内源时，自动通过国内云服务器隧道重试。"""
+    import feedparser
+
+    feed = feedparser.parse(url, agent=user_agent)
+    status = getattr(feed, "status", 200)
+    if feed.entries and status < 400:
+        return feed
+
+    cn_proxy = os.environ.get("CN_PROXY_URL", "").strip()
+    if cn_proxy and is_cn_domestic_url(url):
+        try:
+            raw = _fetch_via_proxy(
+                url,
+                headers={
+                    "User-Agent": user_agent,
+                    "Accept": "application/rss+xml,application/xml,text/xml,*/*;q=0.8",
+                    "Accept-Language": "zh-CN,zh;q=0.9",
+                },
+                timeout=timeout,
+                proxy_url=cn_proxy,
+            )
+            retried = feedparser.parse(raw)
+            if retried.entries:
+                print(f"[国内云隧道RSS兜底成功] {url}")
+                return retried
+        except Exception as e:
+            print(f"[国内云隧道RSS重试失败] {url}: {e}")
+    return feed
 
 
 def get_beijing_now():

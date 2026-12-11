@@ -11,7 +11,13 @@ from datetime import datetime, timedelta, timezone
 import feedparser
 from openai import OpenAI
 
-from email_utils import call_llm_with_thinking, save_daily_archive, send_html_email
+from email_utils import (
+    call_llm_with_thinking,
+    fetch_url_bytes,
+    parse_feed_with_cn_fallback,
+    save_daily_archive,
+    send_html_email,
+)
 
 # 1. 第一优先级：中国国内官媒直连 RSS（覆盖时政/财经/法治/科技/教育/社会/外交，链接直达国内官网）
 DOMESTIC_RSS_FEEDS = {
@@ -105,9 +111,10 @@ def clean_summary(raw_html, max_len=100):
 
 
 def fetch_json(url, timeout=8):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="ignore"))
+    raw = fetch_url_bytes(
+        url, headers={"User-Agent": USER_AGENT}, timeout=timeout, fallback_cn_proxy=True
+    )
+    return json.loads(raw.decode("utf-8", errors="ignore"))
 
 
 def fetch_weibo_hot(limit=20):
@@ -179,7 +186,7 @@ def _collect_rss(feeds, cutoff_time, beijing_tz, seen_titles, max_per_feed, max_
         if len(items) >= max_items:
             break
         try:
-            feed = feedparser.parse(url, agent=USER_AGENT)
+            feed = parse_feed_with_cn_fallback(url, user_agent=USER_AGENT)
             count = 0
             for entry in feed.entries:
                 if count >= max_per_feed or len(items) >= max_items:
@@ -237,8 +244,13 @@ def fetch_direct_official_pages(seen_titles, max_per_site=15, max_total=80):
         if len(results) >= max_total:
             break
         try:
-            req = urllib.request.Request(base_url, headers=headers)
-            raw = urllib.request.urlopen(req, timeout=10).read()
+            raw = fetch_url_bytes(
+                base_url,
+                headers=headers,
+                timeout=10,
+                verify_ssl=False,
+                fallback_cn_proxy=True,
+            )
             page_html = raw.decode("utf-8", errors="ignore")
             if "江苏" not in page_html:
                 page_html = raw.decode("gb18030", errors="ignore")
@@ -283,24 +295,15 @@ def fetch_direct_official_pages(seen_titles, max_per_site=15, max_total=80):
 
 
 def _fetch_gov_html(url, headers, timeout=8, ssl_ctx=None, proxy_url=""):
-    """抓取政务官网 HTML：若配置了国内代理（如 SSH SOCKS5 隧道）则优先走国内出口，否则直连"""
-    if proxy_url:
-        import requests
-        import urllib3
-
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        resp = requests.get(
-            url,
-            headers=headers,
-            timeout=timeout,
-            verify=False,
-            proxies={"http": proxy_url, "https": proxy_url},
-        )
-        resp.raise_for_status()
-        return resp.content
-
-    req = urllib.request.Request(url, headers=headers)
-    return urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx).read()
+    """抓取政务官网 HTML：优先走国内云服务器隧道，隧道不可用时自动降级直连"""
+    return fetch_url_bytes(
+        url,
+        headers=headers,
+        timeout=timeout,
+        verify_ssl=False,
+        prefer_cn_proxy=bool(proxy_url),
+        fallback_cn_proxy=True,
+    )
 
 
 def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=30):
@@ -402,7 +405,7 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
         if len(results) >= max_total:
             break
         try:
-            feed = feedparser.parse(url, agent=USER_AGENT)
+            feed = parse_feed_with_cn_fallback(url, user_agent=USER_AGENT)
             count = 0
             for entry in feed.entries:
                 if count >= 10 or len(results) >= max_total:

@@ -9,7 +9,13 @@ from datetime import datetime, timedelta, timezone
 import feedparser
 from openai import OpenAI
 
-from email_utils import call_llm_with_thinking, save_daily_archive, send_html_email
+from email_utils import (
+    call_llm_with_thinking,
+    fetch_url_bytes,
+    parse_feed_with_cn_fallback,
+    save_daily_archive,
+    send_html_email,
+)
 
 # 1. 核心订阅源列表（覆盖 Google AI / OpenAI / Claude + 全球热门 AI + 中国国内热门 AI）
 RSS_FEEDS = {
@@ -70,10 +76,10 @@ def fetch_weibo_ai_hot(limit=50):
     ]
     for kind, url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            data = json.loads(
-                urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
+            raw = fetch_url_bytes(
+                url, headers={"User-Agent": USER_AGENT}, timeout=8, fallback_cn_proxy=True
             )
+            data = json.loads(raw.decode("utf-8", errors="ignore"))
             items = data.get("data", []) if kind == "60s" else data.get("list", [])
             matched = []
             for idx, item in enumerate(items[:limit], 1):
@@ -97,7 +103,7 @@ def fetch_recent_posts(hours=24, max_per_feed=6, max_total_posts=80):
         if len(collected) >= max_total_posts:
             break
         try:
-            feed = feedparser.parse(url, agent=USER_AGENT)
+            feed = parse_feed_with_cn_fallback(url, user_agent=USER_AGENT)
             is_release_feed = url.endswith("releases.atom")
             need_keyword_filter = source_name in GENERAL_FEEDS
             count = 0
