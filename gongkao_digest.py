@@ -1,4 +1,5 @@
 import calendar
+import concurrent.futures
 import html
 import json
 import os
@@ -69,6 +70,23 @@ JIANGSU_HRSS_PAGES = [
     ("扬州市国资委", "https://gzw.yangzhou.gov.cn/"),
     ("镇江市国资委", "https://gzw.zhenjiang.gov.cn/"),
     ("泰州市国资委", "https://gzw.taizhou.gov.cn/"),
+    # 江苏 16 个已验证直通的县级市政府官网（覆盖苏南10县级市 + 苏中苏北6县级市的事业编与县属国企招聘）
+    ("昆山市政府", "https://www.ks.gov.cn/"),
+    ("江阴市政府", "https://www.jiangyin.gov.cn/"),
+    ("张家港市政府", "https://www.zjg.gov.cn/"),
+    ("常熟市政府", "https://www.changshu.gov.cn/"),
+    ("太仓市政府", "https://www.taicang.gov.cn/"),
+    ("宜兴市政府", "https://www.yixing.gov.cn/"),
+    ("溧阳市政府", "https://www.liyang.gov.cn/"),
+    ("丹阳市政府", "https://www.danyang.gov.cn/"),
+    ("句容市政府", "https://www.jurong.gov.cn/"),
+    ("扬中市政府", "https://www.yz.gov.cn/"),
+    ("如皋市政府", "https://www.rugao.gov.cn/"),
+    ("海安市政府", "https://www.haian.gov.cn/"),
+    ("仪征市政府", "https://www.yizheng.gov.cn/"),
+    ("兴化市政府", "https://www.xinghua.gov.cn/"),
+    ("靖江市政府", "https://www.jingjiang.gov.cn/"),
+    ("泰兴市政府", "https://www.taixing.gov.cn/"),
 ]
 
 JIANGSU_HRSS_RSS_FEEDS = {
@@ -99,7 +117,17 @@ JIANGSU_HRSS_RSS_FEEDS = {
     ),
     "江苏地方国企招聘动态": (
         "https://news.google.com/rss/search?"
-        f"q={urllib.parse.quote('(江苏省属企业 OR 江苏国企 OR 南京国企 OR 苏州国企 OR 无锡国企 OR 常州国企 OR 江苏国资) (公开招聘 OR 社会招聘 OR 校园招聘 OR 招聘公告 OR 拟录用) when:2d')}"
+        f"q={urllib.parse.quote('(江苏 OR 南京 OR 苏州 OR 无锡 OR 常州 OR 南通 OR 徐州 OR 扬州 OR 盐城 OR 泰州 OR 镇江 OR 淮安 OR 连云港 OR 宿迁) (国企 OR 城投 OR 国控 OR 交投 OR 省属企业 OR 市属国企) (公开招聘 OR 招聘公告 OR 社会招聘 OR 校园招聘 OR 拟录用) when:2d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "江苏21县级市招考与国企招聘": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('(昆山 OR 江阴 OR 张家港 OR 常熟 OR 太仓 OR 宜兴 OR 溧阳 OR 丹阳 OR 句容 OR 扬中 OR 启东 OR 如皋 OR 海安 OR 仪征 OR 高邮 OR 东台 OR 兴化 OR 靖江 OR 泰兴 OR 新沂 OR 邳州) (公开招聘 OR 招聘公告 OR 事业单位 OR 国企招聘 OR 城投 OR 国控) when:2d')}"
+        "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+    ),
+    "其余5县级市官网招考兜底": (
+        "https://news.google.com/rss/search?"
+        f"q={urllib.parse.quote('(site:qidong.gov.cn OR site:gaoyou.gov.cn OR site:dongtai.gov.cn OR site:xy.gov.cn OR site:pz.gov.cn) (公开招聘 OR 招聘公告 OR 事业单位 OR 国企 OR 招录) when:3d')}"
         "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     ),
 }
@@ -358,31 +386,30 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
     ok_bureaus = []
     skipped_bureaus = []
 
-    # 1. 直连巡检江苏省人社厅 + 13市人社局官网
-    for bureau_name, base_url in JIANGSU_HRSS_PAGES:
-        if len(results) >= max_total:
-            break
+    # 1. 并发直连巡检江苏省/13市人社 + 省市国资委 + 16个县级市政府官网（8线程约6-8秒完成）
+    def _patrol_one(item):
+        bureau_name, base_url = item
         try:
             raw = _fetch_gov_html(
                 base_url,
                 headers={**headers, "Referer": base_url},
-                timeout=8,
+                timeout=7,
                 ssl_ctx=ssl_ctx,
                 proxy_url=proxy_url,
             )
-            ok_bureaus.append(bureau_name)
             page_html = raw.decode("utf-8", errors="ignore")
             if (
                 "人社" not in page_html
                 and "人事" not in page_html
                 and "国资" not in page_html
+                and "政府" not in page_html
                 and "招聘" not in page_html
             ):
                 page_html = raw.decode("gb18030", errors="ignore")
 
-            count = 0
+            local_hits = []
             for a_tag, raw_inner in re.findall(r"(<a\b[^>]+>)([^<]{4,100})</a>", page_html):
-                if count >= max_per_site or len(results) >= max_total:
+                if len(local_hits) >= max_per_site:
                     break
                 href_m = re.search(r'href="([^"]+)"', a_tag)
                 if not href_m:
@@ -402,11 +429,6 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
                 if len(title) < 8 or not EXAM_NOTICE_RE.search(title):
                     continue
 
-                norm_title = title[:22]
-                if norm_title in seen_titles:
-                    continue
-                seen_titles.add(norm_title)
-
                 date_tag = beijing_now.strftime("%m-%d")
                 yest = beijing_now - timedelta(days=1)
                 if (
@@ -416,16 +438,31 @@ def fetch_jiangsu_hrss_notices(seen_titles, hours=48, max_per_site=5, max_total=
                 ):
                     date_tag = yest.strftime("%m-%d")
 
-                results.append(f"- [官方招考巡检|{bureau_name}|{date_tag}] {title} | {full_url}")
-                count += 1
+                local_hits.append((title, f"- [官方招考巡检|{bureau_name}|{date_tag}] {title} | {full_url}"))
+            return bureau_name, True, local_hits, None
         except Exception as e:
-            skipped_bureaus.append(bureau_name)
-            print(f"巡检 {bureau_name} 直连跳过（将走官网RSS兜底）: {e}")
+            return bureau_name, False, [], e
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        for bureau_name, ok, local_hits, err in executor.map(_patrol_one, JIANGSU_HRSS_PAGES):
+            if ok:
+                ok_bureaus.append(bureau_name)
+                for title, line in local_hits:
+                    if len(results) >= max_total:
+                        break
+                    norm_title = title[:22]
+                    if norm_title in seen_titles:
+                        continue
+                    seen_titles.add(norm_title)
+                    results.append(line)
+            else:
+                skipped_bureaus.append(bureau_name)
+                print(f"巡检 {bureau_name} 直连跳过（将走官网RSS兜底）: {err}")
 
     print(
-        f"江苏人社与国资委官网巡检完成（模式：{mode_label}）：共 {len(JIANGSU_HRSS_PAGES)} 个（省市人社+国资委），"
-        f"直连成功 {len(ok_bureaus)} 个（{'、'.join(ok_bureaus)}），"
-        f"直连跳过 {len(skipped_bureaus)} 个（{'、'.join(skipped_bureaus) if skipped_bureaus else '无'}）"
+        f"江苏人社/国资委/县级市官网巡检完成（模式：{mode_label}）：共 {len(JIANGSU_HRSS_PAGES)} 个，"
+        f"直连成功 {len(ok_bureaus)} 个，直连跳过 {len(skipped_bureaus)} 个"
+        + (f"（跳过：{'、'.join(skipped_bureaus)}）" if skipped_bureaus else "（全部直通）")
     )
 
     # 2. 结合人社局官网定向 RSS 兜底（覆盖前端动态渲染的省厅/地市人社栏目）
